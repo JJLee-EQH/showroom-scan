@@ -6,7 +6,8 @@
      Paste the web app URL from Apps Script between the quotes (it ends in /exec).
      ==================================================================================== -->
 <script>
-var API_URL = 'https://script.google.com/macros/s/AKfycbxZHp6NVe09ldjQ6pTNQ6qHmIMi496VDePp7JZhj0Vot0hlTWc1Ig4ScSfySQmoB4WPcw/exec';
+var API_URL = 'https://script.google.com/macros/s/AKfycbw4tVkWuqaSqAJgFsy35UW0RTEX9gCYCZf6i6X0OjsdE-3KYB5V9yDFEwLyETfvQvGqBw/exec';
+var RECAP_MARKUP = 16;      /* the mark-up % written into the recap workbook (cell I3). Not shown in the app, because customers may see the screen. */
 var REFRESH_MS = 20000;   /* how often an open phone re-reads the lines, in milliseconds */
 </script>
 <meta charset="utf-8">
@@ -246,6 +247,8 @@ button { cursor: pointer; }
 #findOut { margin-top: 10px; max-height: 44vh; overflow-y: auto; }
 .check-title { font-weight: 600; color: var(--ink); margin-bottom: 4px; }
 .alike { margin: 8px 0 4px; }
+.row-wait { grid-column: 1 / -1; font-size: 13px; color: var(--warn); margin-top: 4px; }
+.new-tag { background: #B42318; color: #fff; border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 700; letter-spacing: .04em; vertical-align: middle; }
 .alike .pick { padding: 7px 0; }
 .alike .pick b { font-size: 17px; }
 .alike .pick span { font-size: 13px; }
@@ -652,9 +655,9 @@ var Recap = (function () {
           for (c = 1; c <= 20; c++) row.getCell(c).style = clone(pattern[c - 1]);
           if (note(l)) row.getCell(NOTE).value = note(l);
           if (l.type === 'new') {
-            placed.push(['\uffff', '(new items)', 'NEW ITEM', r]);
+            placed.push(['\uffff', '(new items)', 'NEW ITEM' + (l.name ? ': ' + l.name : ''), r]);
             row.getCell(1).value = 'NEW ITEM';
-            row.getCell(3).value = 'NEW ITEM' + (l.ean ? ' (barcode ' + l.ean + ')' : '');
+            row.getCell(3).value = (l.name || 'NEW ITEM') + (l.ean ? ' (barcode ' + l.ean + ')' : '');
             var shots = (l.photos || []).filter(function (p) { return photos[p]; }).slice(0, 3);
             if ((l.photos || []).length > shots.length) warnings.push('New item in row ' + r + ': ' + ((l.photos || []).length - shots.length) + ' photo(s) did not fit or could not be fetched.');
             var boxW = 196, boxH = 150, tile = Math.floor(boxW / Math.max(1, shots.length)) - 4;
@@ -715,7 +718,7 @@ var Recap = (function () {
           if (p[1] !== before) e.getCell(1).value = p[1];
           e.getCell(2).value = p[2];
           e.getCell(3).value = { formula: "IF('EQH - RECAP'!T" + p[3] + '="","",\'EQH - RECAP\'!T' + p[3] + ')' };
-          if (p[2] !== 'NEW ITEM') e.getCell(4).value = { formula: "IF('EQH - RECAP'!L" + p[3] + '="","",\'EQH - RECAP\'!L' + p[3] + ')' };
+          if (p[2].indexOf('NEW ITEM') !== 0) e.getCell(4).value = { formula: "IF('EQH - RECAP'!L" + p[3] + '="","",\'EQH - RECAP\'!L' + p[3] + ')' };
           before = p[1];
         });
         return wb.xlsx.writeBuffer().then(function (buffer) {
@@ -744,7 +747,7 @@ var Recap = (function () {
     code: '', name: '',
     status: 'gate',               // unconfigured | gate | loading | ready | error
     problem: '',
-    quotes: [], qid: null, quote: null, lines: [], trash: 0, people: [], team: [], admin: false, pics: {}, upload: null, picAsk: false, token: '', gateNew: false, cache: {}, stamp: '', g: '', recent: [], checking: false,
+    quotes: [], qid: null, quote: null, lines: [], base: [], trash: 0, people: [], team: [], admin: false, pics: {}, upload: null, picAsk: false, token: '', gateNew: false, cache: {}, stamp: '', g: '', recent: [], checking: false,
     sheet: null, saving: false,
     seq: 0, syncedAt: 0, offline: false,
     cat: { at: '', items: [], byEan: {}, byItem: {}, upper: [], state: 'none' },   // none | loading | ready | empty | failed
@@ -814,6 +817,7 @@ var Recap = (function () {
     if (c === 'busy') return 'Someone else is saving at this moment. Save again.';
     if (c === 'not_found') return 'That line or quotation is no longer in the Sheet. Refresh the list.';
     if (c === 'not_in_trash') return 'Only a quotation in the trash can can be deleted. Refresh the list.';
+    if (c === 'duplicate_customer') return 'There is already a quotation for this customer' + (e.existing && e.existing[0] ? ' (started by ' + (e.existing[0].owner || 'a colleague') + ')' : '') + '. Tap Save again to keep this name anyway.';
     if (c === 'number_taken') return 'Another quotation already has that number, perhaps one in the trash can.';
     if (c === 'photo_too_big') return 'That photo is too large to save.';
     if (c === 'too_many_photos') return 'A line can hold 8 photos. Remove one first.';
@@ -822,7 +826,8 @@ var Recap = (function () {
     if (c === 'bad_email') return 'This is not an email address: ' + (e.detail || '') + '.';
     if (c === 'too_many_recipients') return 'A recap can go to 10 people at most.';
     if (c === 'mail_quota') return 'The team account has reached today’s limit for sending email. Use Download only and send the file yourself.';
-    if (c === 'file_too_big') return 'The recap file is too large to send. Use Download only.';
+    if (c === 'file_too_big') return 'The recap files are too large to send together. Untick some quotations, or use Download only.';
+    if (c === 'too_many_files') return 'At most 8 quotations fit in one email.';
     if (c === 'server_error' && /MailApp|send_mail|script\.send/i.test(e.detail || '')) return 'Sending email is not allowed yet. In the Sheet, use Scan tool > 5. Allow sending recaps by email, then deploy a new version.';
     if (c === 'server_error' && /DriveApp|auth\/drive/i.test(e.detail || '')) return 'Saving photos is not allowed yet. In the Sheet, use Scan tool > 4. Allow saving photos to Google Drive, then deploy a new version.';
     if (c === 'server_error') return 'The Sheet reported a problem: ' + (e.detail || 'unknown');
@@ -959,6 +964,163 @@ var Recap = (function () {
   /* ---------- data ---------- */
   function lineById(id) { for (var i = 0; i < S.lines.length; i++) if (S.lines[i].id === id) return S.lines[i]; return null; }
   function lineForItem(no) { for (var i = 0; i < S.lines.length; i++) if (S.lines[i].type === 'item' && S.lines[i].item.toUpperCase() === String(no).toUpperCase()) return S.lines[i]; return null; }
+  /* ----- the outbox: what could not be uploaded because the connection was down -----
+     A save that fails for lack of connection is kept on this device (in the browser's own database, so it survives
+     closing the app) and shown in the quotation as "waiting to upload". The outbox is emptied in order as soon as the
+     storage answers again: when the connection returns, on every 20-second check, and when the app is opened.
+     Kinds of entries: create (a quotation started offline), line (added or changed), unline (removed),
+     photo (a photo for a new item), photo_del. Every entry is safe to send twice. */
+  var Out = { ops: [], busy: false, loaded: false, n: 0 };
+  function outDb(mode, value) {
+    return new Promise(function (resolve) {
+      try {
+        var open = indexedDB.open('showroom-scan-outbox', 1);
+        open.onupgradeneeded = function () { open.result.createObjectStore('kv'); };
+        open.onerror = function () { resolve(null); };
+        open.onsuccess = function () {
+          var tx = open.result.transaction('kv', mode === 'get' ? 'readonly' : 'readwrite'), st = tx.objectStore('kv');
+          var rq = mode === 'get' ? st.get('ops') : st.put(value, 'ops');
+          tx.oncomplete = function () { open.result.close(); resolve(mode === 'get' ? rq.result || null : true); };
+          tx.onerror = function () { open.result.close(); resolve(null); };
+        };
+      } catch (e) { resolve(null); }
+    });
+  }
+  function outSave() { return outDb('set', Out.ops); }
+  function outLoad() {
+    return outDb('get').then(function (ops) {
+      Out.ops = Array.isArray(ops) ? ops : []; Out.loaded = true;
+      Out.ops.forEach(function (o) { Out.n = Math.max(Out.n, o.n || 0); if (o.k === 'photo') S.photos[o.local] = 'data:image/jpeg;base64,' + o.data; });
+    });
+  }
+  function outMine() { var me = String(S.name || '').toLowerCase(); return Out.ops.filter(function (o) { return String(o.who || '').toLowerCase() === me; }); }
+  function outWaiting() { return outMine().filter(function (o) { return o.state === 'wait'; }).length; }
+  function outStuck() { return outMine().filter(function (o) { return o.state !== 'wait'; }); }
+  function offlineError(e) { return !!e && (e.error === 'network' || e.error === 'http' || e.error === 'bad_response'); }
+  function outAdd(op) {
+    op.n = ++Out.n; op.who = S.name; op.at = Date.now(); op.state = 'wait';
+    Out.ops.push(op); outSave();
+    relay(); withPendingQuotes(); render();
+    setTimeout(outFlush, 1500);
+    return op;
+  }
+  function outDrop(n) { Out.ops = Out.ops.filter(function (o) { return o.n !== n; }); outSave(); }
+  /* the lines of a quotation as the person left them: what the storage has, plus what is still waiting in the outbox */
+  function relay() { S.lines = overlay(S.base || [], S.qid); }      /* redo the view after the outbox or the storage's lines changed */
+  function overlay(lines, qid) {
+    var mine = outMine().filter(function (o) { return o.qid === qid && o.state !== 'failed'; });
+    if (!mine.length) return lines;
+    var out = (lines || []).map(function (l) { var c = {}; Object.keys(l).forEach(function (k) { c[k] = l[k]; }); c.photos = (l.photos || []).slice(); return c; });
+    function find(id) { for (var i = 0; i < out.length; i++) if (out[i].id === id) return i; return -1; }
+    mine.forEach(function (o) {
+      var i;
+      if (o.k === 'line') {
+        i = find(o.line.id);
+        if (i < 0) { out.push({ id: o.line.id, type: o.line.type, item: o.line.item || '', ean: o.line.ean || '', name: o.line.name || '', qty: o.line.qty || '', note: o.line.note || '',
+                                photos: [], via: o.line.via || '', by: S.name, at: new Date(o.at).toISOString(), updatedBy: S.name, updatedAt: '', pending: true }); }
+        else { out[i].qty = o.line.qty || ''; out[i].note = o.line.note || ''; if (o.line.type === 'new') out[i].name = o.line.name || ''; out[i].pending = true; }
+      } else if (o.k === 'unline') { i = find(o.id); if (i >= 0) out.splice(i, 1); }
+      else if (o.k === 'photo') { i = find(o.id); if (i >= 0) { if (out[i].photos.indexOf(o.local) < 0) out[i].photos.push(o.local); out[i].pending = true; } }
+      else if (o.k === 'photo_del') { i = find(o.id); if (i >= 0) { out[i].photos = out[i].photos.filter(function (p) { return p !== o.photo; }); out[i].pending = true; } }
+    });
+    return out;
+  }
+  /* quotations started offline are not in the storage's list yet */
+  function withPendingQuotes() {
+    outMine().forEach(function (o) {
+      if (o.k !== 'create' || o.state === 'failed') return;
+      if (!S.quotes.some(function (q) { return q.id === o.qid; })) S.quotes.unshift({ id: o.qid, customer: o.customer, note: '', by: S.name, at: new Date(o.at).toISOString(), owner: S.name, shared: [], manage: true, lines: 0, stamp: '', pending: true });
+    });
+  }
+  function isPendingQuote(qid) { return outMine().some(function (o) { return o.k === 'create' && o.qid === qid && o.state === 'wait'; }); }
+  /* sends the outbox, oldest first; stops when the connection is still down */
+  function outFlush() {
+    if (Out.busy || !S.token || S.status === 'gate') return;
+    var op = outMine().filter(function (o) { return o.state === 'wait'; })[0];
+    if (!op) return;
+    Out.busy = true;
+    var call;
+    if (op.k === 'create') call = api('create', { customer: op.customer, id: op.qid, day: op.day, confirm: true }, 60000);
+    else if (op.k === 'line') { var body = { quotation: op.qid, line: op.line }; if (!op.isNew) body.seen = op.seen || ''; call = api('line', body, 60000); }
+    else if (op.k === 'unline') call = api('unline', { quotation: op.qid, id: op.id }, 60000);
+    else if (op.k === 'photo') call = api('photo_add', { quotation: op.qid, id: op.id, data: op.data }, 120000);
+    else call = api('photo_del', { quotation: op.qid, id: op.id, photo: op.photo }, 60000);
+    call.then(function (j) {
+      Out.busy = false;
+      if (op.k === 'line' && op.isNew && j.duplicate) {
+        /* a colleague added the same item meanwhile: what was typed here goes onto their line, if anything was typed */
+        var twin = (j.lines || []).filter(function (l) { return l.id === j.duplicate; })[0], oldId = op.line.id;
+        Out.ops.forEach(function (o) { if (o.qid === op.qid && o.id === oldId) o.id = j.duplicate; });
+        if (twin && (op.line.qty || op.line.note) && (op.line.qty !== twin.qty || op.line.note !== twin.note)) {
+          op.line.id = twin.id; op.isNew = false; op.seen = twin.updatedAt || twin.at || '';
+          if (twin.qty || twin.note) { op.state = 'conflict'; op.theirs = twin; }
+        } else outDrop(op.n);
+      } else {
+        if (op.k === 'photo' && j.photo) { S.photos[j.photo] = S.photos[op.local]; }
+        outDrop(op.n);
+      }
+      outSave();
+      if (op.qid === S.qid && j.lines && !S.saving) { S.seq++; tookLines(j); }
+      S.offline = false; S.syncedAt = Date.now();
+      if (op.k === 'create') { S.g = ''; }                         /* the list changed: the next check fetches it in full */
+      if (!outWaiting()) { toast(outStuck().length ? 'Uploaded. ' + outStuck().length + ' saved change(s) need your decision.' : 'Everything saved on this device is uploaded'); if (op.k === 'create') loadAll(S.qid); }
+      relay(); render();
+      outFlush();
+    }).catch(function (e) {
+      Out.busy = false;
+      if (offlineError(e) || (e && e.error === 'busy')) { S.offline = offlineError(e); render(); return; }      /* still down: the next check tries again */
+      if (e && e.error === 'signed_out') { showGate('Please sign in again. What you saved on this device is kept and uploads after you sign in.'); return; }
+      if (e && e.error === 'conflict') { op.state = 'conflict'; op.theirs = e.line || {}; }
+      else { op.state = 'failed'; op.why = e && e.error === 'not_found' ? 'the quotation or line is no longer there' : problemText(e); }
+      outSave(); relay(); render();
+      outFlush();
+    });
+  }
+  window.addEventListener('online', function () { setTimeout(outFlush, 500); });
+  /* While something is waiting, or the quotation itself only exists on this device, new saves join the queue
+     instead of overtaking it. */
+  function mustQueue() { return outWaiting() > 0 || isPendingQuote(S.qid); }
+  var SAVED_HERE = 'Saved on this device. It uploads when the connection is back.';
+  function queueLine(line, isNew, seen) {
+    var same = outMine().filter(function (o) { return o.k === 'line' && o.state === 'wait' && o.qid === S.qid && o.line.id === line.id; })[0];
+    if (same) { same.line = line; outSave(); relay(); render(); }      /* changed again before it was uploaded: one entry is enough */
+    else outAdd({ k: 'line', qid: S.qid, line: line, isNew: !!isNew, seen: seen || '' });
+  }
+  function queueUnline(id) {
+    var born = outMine().some(function (o) { return o.k === 'line' && o.isNew && o.state === 'wait' && o.qid === S.qid && o.line.id === id; });
+    if (born) {                                             /* it never reached the storage: forget it altogether */
+      Out.ops = Out.ops.filter(function (o) { return !(o.qid === S.qid && ((o.k === 'line' && o.line.id === id) || o.id === id)); }); outSave();
+      relay(); render();
+    } else outAdd({ k: 'unline', qid: S.qid, id: id });
+  }
+  function queuePhotos(lineId, pending) {
+    pending.forEach(function (ph) {
+      var local = 'local_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+      S.photos[local] = ph.url;
+      outAdd({ k: 'photo', qid: S.qid, id: lineId, data: ph.data, local: local });
+    });
+  }
+  function describeOp(o) {
+    if (o.k === 'create') return 'Quotation for ' + o.customer;
+    if (o.k === 'line') return (o.line.type === 'new' ? 'New item ' + (o.line.name || '') : 'Item ' + o.line.item) + (o.line.qty ? ', quantity ' + o.line.qty : '') + (o.line.note ? ', note “' + o.line.note + '”' : '');
+    if (o.k === 'unline') return 'Removing a line';
+    if (o.k === 'photo') return 'A photo for a new item';
+    return 'Removing a photo';
+  }
+  /* something in the outbox could not simply be uploaded: a colleague changed the same line, or the quotation is gone */
+  function outReview() {
+    var stuck = outStuck(); if (!stuck.length) return;
+    var c = stuck.filter(function (o) { return o.state === 'conflict'; })[0];
+    if (!c) { openSheet({ type: 'outfailed' }); return; }
+    function show() {
+      var l = lineById(c.line.id);
+      if (!l) { c.state = 'failed'; c.why = 'the line is no longer there'; outSave(); openSheet({ type: 'outfailed' }); return; }
+      openSheet({ type: c.line.type === 'new' ? 'newitem' : 'line', id: c.line.id, qty: c.line.qty || '', note: c.line.note || '', name: c.line.name || '', via: '',
+                  conflict: c.theirs || {}, seen: (c.theirs && (c.theirs.updatedAt || c.theirs.at)) || '', outOp: c.n });
+    }
+    if (c.qid !== S.qid) switchTo(c.qid).then(show); else show();
+  }
+
   /* ----- copies of quotations on this phone -----
      The phone keeps the lines of the quotations it opened last (at most MAX_RECENT), each with the stamp the Sheet gave
      them. The Sheet sends lines again only when a stamp has changed. Which quotations were opened is remembered between
@@ -981,17 +1143,18 @@ var Recap = (function () {
   }
   function applyOpen(j) {
     var keepLines = j.same && S.cache[j.quotation.id] ? S.cache[j.quotation.id].lines : null;      /* "same": the copy is still right */
-    S.quote = j.quotation; S.qid = j.quotation.id; S.lines = keepLines || j.lines || [];
+    S.quote = j.quotation; S.qid = j.quotation.id; S.base = keepLines || j.lines || []; relay();
     S.stamp = j.stamp || ''; S.syncedAt = Date.now(); S.offline = false; S.status = 'ready'; S.problem = '';
     touchRecent(S.qid);
-    S.cache[S.qid] = { quotation: S.quote, lines: S.lines, stamp: S.stamp };
+    S.cache[S.qid] = { quotation: S.quote, lines: S.base, stamp: S.stamp };
   }
   /* lines that came back from a save, a removal or a photo: they are the truth for the open quotation */
   function tookLines(j) {
-    S.lines = j.lines || []; if (j.stamp) S.stamp = j.stamp;
+    S.base = j.lines || []; relay(); if (j.stamp) S.stamp = j.stamp;
     keepCurrent();
   }
-  function keepCurrent() { if (S.quote && S.qid) S.cache[S.qid] = { quotation: S.quote, lines: S.lines, stamp: S.stamp }; }
+  /* the copy holds what the storage has, never the waiting changes: those are laid over it each time it is shown */
+  function keepCurrent() { if (S.quote && S.qid) S.cache[S.qid] = { quotation: S.quote, lines: S.base, stamp: S.stamp }; }
   /* a list answer: the lines of quotations whose stamp had changed, and fresh names for the others */
   function fillCache(j) {
     (j.quotations || []).forEach(function (q) {
@@ -1003,9 +1166,15 @@ var Recap = (function () {
   /* switching: show the copy this phone has straight away, then check it with one request */
   function switchTo(qid) {
     keepCurrent();
+    if (isPendingQuote(qid)) {                                   /* started offline: it only exists on this device so far */
+      S.seq++;
+      var pq = null; S.quotes.forEach(function (x) { if (x.id === qid) pq = x; });
+      applyOpen({ quotation: { id: qid, customer: pq ? pq.customer : qid, note: '', by: S.name, at: '', owner: S.name, shared: [], manage: true }, lines: (S.cache[qid] || {}).lines || [], stamp: '' });
+      remember('scan.qid', qid); render(); return Promise.resolve();
+    }
     var seq = ++S.seq, cached = S.cache[qid];
     if (cached) { applyOpen({ quotation: cached.quotation, lines: cached.lines, stamp: cached.stamp }); S.syncedAt = 0; S.checking = true; remember('scan.qid', qid); render(); }
-    else { S.quote = null; S.lines = []; S.qid = qid; S.status = 'loading'; render(); }
+    else { S.quote = null; S.lines = []; S.base = []; S.qid = qid; S.status = 'loading'; render(); }
     loadsRunning++;
     function done() { loadsRunning--; S.seq++; S.checking = false; render(); }
     return api('open', { quotation: qid, stamp: cached ? cached.stamp : '' }).then(function (o) {
@@ -1037,6 +1206,7 @@ var Recap = (function () {
     return api('list', { full: true, first: true, have: haveMap(wanted) }).then(function (j) {
       if (seq !== S.seq) return;
       S.quotes = j.quotations || []; S.g = j.g || '';
+      withPendingQuotes();
       S.trash = j.trash || 0; S.people = j.people || []; S.team = j.team || [];
       if (j.me) { S.name = j.me.name; S.admin = !!j.me.admin; remember('scan.name', S.name); }
       syncCatalog(j.catalog || null);
@@ -1044,7 +1214,9 @@ var Recap = (function () {
       var pick = null;
       S.quotes.forEach(function (q) { if (q.id === wanted) pick = q; });
       if (!pick && S.quotes.length && !wantQid) pick = S.quotes[0];
+      setTimeout(outFlush, 300);
       if (!pick) { S.quote = null; S.qid = null; S.lines = []; S.status = 'ready'; S.offline = false; render(); return; }
+      if (pick.pending) { S.status = 'ready'; S.offline = false; switchTo(pick.id); return; }
       var copy = S.cache[pick.id];
       if (copy && copy.stamp === pick.stamp) {                 /* the copy is current, or its lines just came with the list */
         applyOpen({ quotation: copy.quotation, lines: copy.lines, stamp: copy.stamp }); remember('scan.qid', pick.id); render(); return;
@@ -1067,14 +1239,15 @@ var Recap = (function () {
     api('list', body).then(function (j) {
       if (seq !== S.seq || S.saving || loadsRunning || asked !== S.qid) return;            /* something newer happened meanwhile */
       S.offline = false; S.syncedAt = Date.now();
+      outFlush();
       if (j.same) { if (S.problem || $('notice').textContent) render(); return; }
-      S.g = j.g || ''; S.quotes = j.quotations || []; S.trash = j.trash || 0; S.people = j.people || []; S.team = j.team || []; syncCatalog(j.catalog || null);
+      S.g = j.g || ''; S.quotes = j.quotations || []; withPendingQuotes(); S.trash = j.trash || 0; S.people = j.people || []; S.team = j.team || []; syncCatalog(j.catalog || null);
       if (j.me) { S.name = j.me.name; S.admin = !!j.me.admin; }
       fillCache(j);
       if (asked) {
         if (!S.quotes.some(function (q) { return q.id === asked; })) { fail({ error: 'not_found' }); return; }
         var copy = S.cache[asked];
-        if (copy) { S.quote = copy.quotation; S.lines = copy.lines; S.stamp = copy.stamp; }
+        if (copy && !isPendingQuote(asked)) { S.quote = copy.quotation; S.base = copy.lines; relay(); S.stamp = copy.stamp; }
       }
       render();
     }).catch(function (e) { if (seq === S.seq) fail(e); });
@@ -1439,10 +1612,11 @@ var Recap = (function () {
     var side = isNew ? (l.photos.length ? l.photos.length + (l.photos.length === 1 ? ' photo' : ' photos') : 'No photo') : (l.ean ? esc(l.ean) : 'No barcode');
     var text = remarkText(l);
     return '<button class="row is-marked' + (isNew ? ' is-extra' : '') + '" data-act="open-line" data-id="' + esc(l.id) + '">' +
-      '<span class="row-no">' + (isNew ? 'New item' : esc(l.item)) + '</span>' +
+      '<span class="row-no">' + (isNew ? esc(l.name || 'New item') + ' <span class="tag new-tag">NEW</span>' : esc(l.item)) + '</span>' +
       '<span class="row-side"><span>' + side + '</span></span>' +
       (isNew ? '' : '<span class="row-name">' + esc(l.name) + '</span>') +
       (text ? '<span class="row-remark">' + esc(text) + '</span>' : '') +
+      (l.pending ? '<span class="row-wait">Saved on this device, waiting to upload</span>' : '') +
       '</button>';
   }
   function isMine(q) { return String(q.owner || '').trim().toLowerCase() === String(S.name || '').trim().toLowerCase(); }
@@ -1464,9 +1638,14 @@ var Recap = (function () {
     $('editBtn').hidden = !q || !q.manage;                 /* renaming, sharing and deleting are for the owner and admins */
     $('dock').hidden = !q;
     var notes = [];
-    if (S.offline) notes.push('No connection to the storage. Showing what was loaded at ' + clock(S.syncedAt) + '; nothing can be saved until the signal is back.');
+    var waiting = outWaiting(), stuck = outStuck().length;
+    if (S.offline) notes.push('No connection to the storage. ' + (S.syncedAt ? 'Showing what was loaded at ' + clock(S.syncedAt) + '. ' : '') + 'You can keep working: what you save stays on this device and uploads when the connection is back.');
+    if (waiting) notes.push(waiting + (waiting === 1 ? ' change is' : ' changes are') + ' saved on this device and waiting to upload.');
     if (S.status === 'ready' && catalogLine()) notes.push(catalogLine());
-    var n = $('notice'); n.textContent = notes.join(' '); n.hidden = !notes.length;
+    var n = $('notice');
+    n.innerHTML = esc(notes.join(' ')) + (waiting ? ' <button class="text-btn" data-act="out-try">Try now</button>' : '') +
+      (stuck ? ' <button class="text-btn" data-act="out-review">' + stuck + ' saved change' + (stuck === 1 ? ' needs' : 's need') + ' your decision</button>' : '');
+    n.hidden = !notes.length && !stuck;
 
     var list = $('list');
     if (!q) {
@@ -1582,7 +1761,8 @@ var Recap = (function () {
       if (n && sh.seen === undefined) sh.seen = n.updatedAt || n.at || '';
       if (n && sh.photos === undefined) { sh.photos = n.photos.slice(); }
       if (sh.pending === undefined) sh.pending = [];
-      html = '<div class="sheet-no">New item</div><div class="sheet-meta">For something that is not in the item list' + (sh.ean ? ' (barcode ' + esc(sh.ean) + ')' : '') + '. Add photos and describe what the customer wants.</div>' +
+      html = '<div class="sheet-no">New item <span class="tag new-tag">NEW</span></div><div class="sheet-meta">For something that is not in the item list' + (sh.ean ? ' (barcode ' + esc(sh.ean) + ')' : '') + '. Add photos and describe what the customer wants.</div>' +
+        '<label class="field"><span>Item name</span><input id="fName" autocomplete="off" maxlength="200" placeholder="What is it? For example: bamboo turner 30 cm" value="' + esc(sh.name !== undefined ? sh.name : (n ? n.name : '')) + '"></label>' +
         photoStripHtml(sh) +
         '<label class="field"><span>Description</span><textarea id="fNote" rows="3" maxlength="1000">' + esc(sh.note !== undefined ? sh.note : (n ? n.note : '')) + '</textarea></label>' +
         '<label class="field"><span>Quantity</span><input id="fQty" inputmode="numeric" autocomplete="off" maxlength="40" value="' + esc(sh.qty !== undefined ? sh.qty : (n ? n.qty : '')) + '"></label>' +
@@ -1608,17 +1788,28 @@ var Recap = (function () {
         '<button class="btn" data-act="new-item">Add as a new item</button><button class="btn" data-act="sheet-close">' + back + '</button></div>';
     } else if (sh.type === 'newquote') {
       html = '<div class="sheet-no">New quotation</div><div class="sheet-meta">It starts empty. Lines are added by scanning.</div>' +
-        '<label class="field"><span>Customer</span><input id="fCustomer" autocomplete="off" maxlength="120"></label>' +
+        '<label class="field"><span>Customer</span><input id="fCustomer" autocomplete="off" maxlength="120" value="' + esc(sh.customer || '') + '"></label>' +
+        (sh.dup ? '<div class="sheet-meta warn"><b>There is already a quotation for this customer.</b> One meeting should be one quotation, so that all items end up in the same recap.</div>' +
+          sh.dup.map(function (x) {
+            var when = x.at ? new Date(x.at) : null, day = when && !isNaN(when.getTime()) ? when.toLocaleDateString([], { day: 'numeric', month: 'short' }) : '';
+            return '<div class="pick"><b>' + esc(x.customer) + '</b><span>' + (x.id ? esc(x.id) + ', ' : '') + 'started by ' + esc(x.owner || 'a colleague') + (day ? ' on ' + esc(day) : '') +
+              (x.open ? '' : '. It is not shared with you: ask ' + esc(x.owner || 'the owner') + ' to share it (Edit, Shared with).') + '</span>' +
+              (x.open ? '<div class="sheet-actions"><button class="btn primary" data-act="open-existing" data-id="' + esc(x.id) + '">Open this one</button></div>' : '') + '</div>';
+          }).join('') : '') +
         '<p class="form-msg" id="fMsg" role="alert"></p><div class="sheet-actions">' +
-        '<button class="btn primary" data-act="create-quote">Start quotation</button><button class="btn" data-act="sheet-close">Cancel</button></div>';
+        (sh.dup ? '<button class="btn" data-act="create-anyway">Start another anyway</button>' : '<button class="btn primary" data-act="create-quote">Start quotation</button>') +
+        '<button class="btn" data-act="sheet-close">Cancel</button></div>';
     } else if (sh.type === 'output') {
       var creator = String(S.quote.by || '').trim().toLowerCase(), me = String(S.name || '').trim().toLowerCase();
       var hasCreator = S.people.some(function (x) { return x.name.trim().toLowerCase() === creator; });
       var today = new Date(), iso = today.getFullYear() + '-' + ('0' + (today.getMonth() + 1)).slice(-2) + '-' + ('0' + today.getDate()).slice(-2);
       html = '<div class="sheet-no">Output recap</div><div class="sheet-meta">' + esc(S.quote.customer) + ', ' + esc(S.quote.id) + ', ' + S.lines.length + (S.lines.length === 1 ? ' line' : ' lines') +
-        '. The recap file is built on this device and sent from the team account.</div>' +
+        '. The recap file is built on this device and sent from the team account.' + (S.quotes.length > 1 ? ' Tick more quotations to send them in the same email.' : '') + '</div>' +
         '<label class="field"><span>Date on the recap</span><input id="oDate" type="date" value="' + iso + '"></label>' +
-        '<label class="field"><span>Mark-up %</span><input id="oMarkup" inputmode="decimal" autocomplete="off" value="' + esc(recall('scan.markup') || '16') + '"></label>' +
+        (S.quotes.length > 1 ? '<div class="field"><span>Quotations to send (one workbook each)</span>' + S.quotes.map(function (x) {
+          return '<label class="check"><input type="checkbox" name="oQuote" value="' + esc(x.id) + '"' + (x.id === S.qid ? ' checked' : '') + '><span>' + esc(x.customer) +
+            '<small>' + esc(x.id) + ', ' + x.lines + (x.lines === 1 ? ' line' : ' lines') + (isMine(x) ? '' : ', ' + esc(x.owner || '')) + '</small></span></label>';
+        }).join('') + '</div>' : '') +
         '<div class="field"><span>Send to</span>' + (S.people.length ? S.people.map(function (x) {
           var n = x.name.trim().toLowerCase(), on = hasCreator ? n === creator : n === me;
           return '<label class="check"><input type="checkbox" name="oTo" value="' + esc(x.email) + '"' + (on ? ' checked' : '') + '><span>' + esc(x.name) + '<small>' + esc(x.email) + '</small></span></label>';
@@ -1705,6 +1896,11 @@ var Recap = (function () {
                   '<button class="btn danger" data-act="purge-ask" data-id="' + esc(x.id) + '">Delete</button></div>') + '</div>';
           }).join('')) +
         '<p class="form-msg" id="fMsg" role="alert"></p><div class="sheet-actions"><button class="btn" data-act="sheet-close">Close</button></div>';
+    } else if (sh.type === 'outfailed') {
+      var bad = outStuck().filter(function (o) { return o.state === 'failed'; });
+      html = '<div class="sheet-no">Could not be uploaded</div><div class="sheet-meta">These were saved on this device while there was no connection, but the storage did not accept them. Note them down if you still need them, then discard them.</div>' +
+        bad.map(function (o) { return '<div class="pick"><b>' + esc(describeOp(o)) + '</b><span>Reason: ' + esc(o.why || 'unknown') + '</span><div class="sheet-actions"><button class="btn danger" data-act="out-discard" data-n="' + o.n + '">Discard</button></div></div>'; }).join('') +
+        '<div class="sheet-actions"><button class="btn" data-act="sheet-close">Close</button></div>';
     } else if (sh.type === 'leave') {
       html = '<div class="sheet-no">Leave Showroom scan?</div><div class="sheet-meta">You pressed the phone\u2019s or the browser\u2019s back button. ' +
         'Everything you saved is kept; you can come back any time. To close a screen inside the app, use its Close or Cancel button instead.</div>' +
@@ -1786,9 +1982,16 @@ var Recap = (function () {
                  qty: sh.qty, note: sh.note, via: sh.via || 'find' };
     var body = { quotation: S.qid, line: line, by: S.name };
     if (old) { body.seen = sh.seen || ''; if (force) body.force = true; }
+    function keepHere() {                                  /* no connection: keep it on this device */
+      S.seq++; S.saving = false;
+      queueLine(line, !old || !!old.pending && !old.at, old ? sh.seen : '');
+      toast(SAVED_HERE); closeSheet(); render();
+    }
+    if (mustQueue() && !sh.outOp) { keepHere(); return; }
     S.seq++;
     setSaving(true, 'Saving…');
     api('line', body).then(function (j) {
+      if (sh.outOp) { outDrop(sh.outOp); sh.outOp = null; }
       S.seq++; tookLines(j); S.syncedAt = Date.now(); S.offline = false;
       if (j.duplicate && !old) {
         /* a colleague added this item a moment ago: turn this sheet into that line, keeping what was typed */
@@ -1804,18 +2007,23 @@ var Recap = (function () {
       closeSheet(); render();
     }).catch(function (e) {
       if (e && e.error === 'conflict' && S.sheet === sh) { gotConflict(sh, e); return; }
+      if (offlineError(e) && !sh.outOp) { S.offline = true; keepHere(); return; }
       writeFailed(e, 'saved');
     });
   }
 
   function removeLine() {
     var sh = S.sheet; if (!sh || !sh.id || S.saving) return;
+    var id = sh.id;
+    function keepHere() { S.seq++; S.saving = false; if (sh.outOp) outDrop(sh.outOp); queueUnline(id); toast('Removed on this device. It uploads when the connection is back.'); closeSheet(); render(); }
+    if (mustQueue()) { keepHere(); return; }
     S.seq++;
     setSaving(true, 'Removing…');
-    api('unline', { quotation: S.qid, id: sh.id }).then(function (j) {
+    api('unline', { quotation: S.qid, id: id }).then(function (j) {
+      if (sh.outOp) outDrop(sh.outOp);
       S.seq++; tookLines(j); S.syncedAt = Date.now();
       toast('Line removed'); closeSheet(); render();
-    }).catch(function (e) { writeFailed(e, 'removed'); });
+    }).catch(function (e) { if (offlineError(e)) { S.offline = true; keepHere(); return; } writeFailed(e, 'removed'); });
   }
 
   /* ---------- new items with photos ---------- */
@@ -1843,6 +2051,7 @@ var Recap = (function () {
     var sh = S.sheet; if (!sh || sh.type !== 'newitem') return;
     if ($('fNote')) sh.note = $('fNote').value;
     if ($('fQty')) sh.qty = $('fQty').value;
+    if ($('fName')) sh.name = $('fName').value;
   }
   function onNewPhotos(files) {
     var sh = S.sheet; if (!sh || sh.type !== 'newitem' || S.saving) return;
@@ -1868,14 +2077,24 @@ var Recap = (function () {
   function saveNewItem(force) {
     var sh = S.sheet; if (!sh || sh.type !== 'newitem' || S.saving) return;
     keepNewItemFields();
-    var note = (sh.note || '').trim(), qty = (sh.qty || '').trim();
-    if (!note && !sh.pending.length && !(sh.photos || []).length) { formMsg('Add a photo or a description.'); return; }
+    var note = (sh.note || '').trim(), qty = (sh.qty || '').trim(), itemName = (sh.name || '').replace(/\s+/g, ' ').trim();
+    if (!itemName && !note && !sh.pending.length && !(sh.photos || []).length) { formMsg('Type a name, or add a photo or a description.'); return; }
     var id = sh.id || (sh.newId = sh.newId || newId()), isNew = !sh.id;
     S.seq++;
     setSaving(true, 'Saving…');
-    var body = { quotation: S.qid, line: { id: id, type: 'new', ean: sh.ean || '', qty: qty, note: note, via: sh.via || 'new' }, by: S.name };
+    var body = { quotation: S.qid, line: { id: id, type: 'new', name: itemName, ean: sh.ean || '', qty: qty, note: note, via: sh.via || 'new' }, by: S.name };
     if (!isNew) { body.seen = sh.seen || ''; if (force) body.force = true; }
+    function keepHere(lineSaved) {                         /* no connection: the line and its photos wait on this device */
+      S.seq++; S.saving = false;
+      if (!lineSaved) queueLine(body.line, isNew, isNew ? '' : sh.seen);
+      queuePhotos(id, sh.pending); sh.pending = [];
+      toast(SAVED_HERE); closeSheet(); render();
+    }
+    if (mustQueue() && !sh.outOp) { S.saving = false; keepHere(false); return; }
+    var lineDone = false;
     api('line', body).then(function (j) {
+      if (sh.outOp) { outDrop(sh.outOp); sh.outOp = null; }
+      lineDone = true;
       tookLines(j); sh.id = id; sh.conflict = null;             /* the line exists now; photos attach to it */
       var total = sh.pending.length, done = 0;
       function next() {
@@ -1894,6 +2113,7 @@ var Recap = (function () {
       });
     }).catch(function (e) {
       if (e && e.error === 'conflict' && S.sheet === sh) { gotConflict(sh, e); return; }
+      if (offlineError(e) && !sh.outOp) { S.offline = true; keepHere(lineDone); return; }
       S.seq++; render();
       if (e && e.error === 'signed_out') { showGate(problemText(e)); return; }
       var ownLine = lineById(id); if (ownLine) sh.seen = ownLine.updatedAt || ownLine.at || '';      /* our own save moved the version on */
@@ -1904,13 +2124,20 @@ var Recap = (function () {
   function deletePhoto(photo) {
     var sh = S.sheet; if (!sh || sh.type !== 'newitem' || !sh.id || S.saving) return;
     keepNewItemFields();
+    function gone() { sh.photos = (sh.photos || []).filter(function (p) { return p !== photo; }); S.saving = false; openSheet(sh); render(); }
+    if (String(photo).indexOf('local_') === 0) {            /* it never left this device */
+      Out.ops = Out.ops.filter(function (o) { return !(o.k === 'photo' && o.local === photo); }); outSave();
+      relay();
+      gone(); return;
+    }
+    if (mustQueue()) { outAdd({ k: 'photo_del', qid: S.qid, id: sh.id, photo: photo }); gone(); return; }
     S.seq++;
     setSaving(true, 'Removing the photo…');
     api('photo_del', { quotation: S.qid, id: sh.id, photo: photo, by: S.name }).then(function (j) {
       S.seq++; tookLines(j); sh.photos = (sh.photos || []).filter(function (p) { return p !== photo; });
       var ownLine = lineById(sh.id); if (ownLine) sh.seen = ownLine.updatedAt || ownLine.at || '';      /* our own change moved the version on */
       S.saving = false; openSheet(sh); render();
-    }).catch(function (e) { writeFailed(e, 'removed'); });
+    }).catch(function (e) { if (offlineError(e)) { S.offline = true; S.seq++; outAdd({ k: 'photo_del', qid: S.qid, id: sh.id, photo: photo }); gone(); return; } writeFailed(e, 'removed'); });
   }
 
   /* ---------- output: build the recap here, then send or download it ---------- */
@@ -1929,22 +2156,22 @@ var Recap = (function () {
       im.src = dataUrl;
     });
   }
-  function makeRecap(date, markup) {
-    formMsg('Fetching the quotation and its AS400 data…');
-    return api('output_data', { quotation: S.qid }, 120000).then(function (data) {
-      if (!(data.lines || []).length) throw { error: 'local', text: 'This quotation has no lines yet.' };
+  function makeRecap(qid, label, date, markup) {
+    formMsg('Fetching ' + label + ' and its AS400 data…');
+    return api('output_data', { quotation: qid }, 120000).then(function (data) {
+      if (!(data.lines || []).length) throw { error: 'local', text: label + ' has no lines yet. Untick it, or add lines first.' };
       var ids = [];
       data.lines.forEach(function (l) { if (l.type === 'new') (l.photos || []).slice(0, 3).forEach(function (p) { ids.push(p); }); });
       var photos = {}, i = 0;
       function next() {
         if (i >= ids.length) return Promise.resolve();
         var id = ids[i++];
-        formMsg('Fetching photo ' + i + ' of ' + ids.length + '…');
+        formMsg('Fetching photo ' + i + ' of ' + ids.length + ' for ' + label + '…');
         var have = S.photos[id] ? Promise.resolve(S.photos[id]) : api('photo_get', { photo: id }, 60000).then(function (j) { return (S.photos[id] = 'data:' + (j.mime || 'image/jpeg') + ';base64,' + j.data); });
         return have.then(smallPhoto).then(function (ph) { photos[id] = ph; }, function () { /* a photo that cannot be fetched is reported in the file's warnings */ }).then(next);
       }
       return next().then(function () {
-        formMsg('Building the file…');
+        formMsg('Building the file for ' + label + '…');
         return Recap.build(data, photos, markup, date).catch(function (e) {
           throw (e && e.message === 'library') ? { error: 'local', text: 'The file builder could not be downloaded. Check the connection and try again.' } : { error: 'local', text: 'The file could not be built (' + ((e && e.message) || 'unknown reason') + ').' };
         });
@@ -1953,31 +2180,46 @@ var Recap = (function () {
   }
   function output(mode) {
     var sh = S.sheet; if (!sh || sh.type !== 'output' || S.saving) return;
-    var date = $('oDate').value, markup = Number(String($('oMarkup').value).replace('%', '').replace(',', '.').trim());
+    var date = $('oDate').value;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { formMsg('Choose the date for the recap.'); return; }
-    if (!isFinite(markup) || String($('oMarkup').value).trim() === '' || markup < 0 || markup >= 100) { formMsg('The mark-up must be a number from 0 to 99, for example 16.'); return; }
+    var picked = Array.prototype.map.call(document.querySelectorAll('input[name="oQuote"]:checked'), function (x) { return x.value; });
+    if (!document.querySelector('input[name="oQuote"]')) picked = [S.qid];                   /* only one quotation: no list is shown */
+    if (!picked.length) { formMsg('Tick at least one quotation.'); return; }
+    if (picked.length > 8) { formMsg('At most 8 quotations fit in one email. Untick some and send the rest afterwards.'); return; }
     var to = Array.prototype.map.call(document.querySelectorAll('input[name="oTo"]:checked'), function (x) { return x.value; });
     $('oOther').value.split(/[\s,;]+/).forEach(function (a) { if (a) to.push(a); });
     var bad = to.filter(function (a) { return !/^[^\s@<>,;"']+@[^\s@<>,;"']+\.[A-Za-z]{2,}$/.test(a); });
     if (mode === 'send' && !to.length) { formMsg('Choose at least one person, or type an email address.'); return; }
     if (mode === 'send' && bad.length) { formMsg('This is not an email address: ' + bad.join(', ') + '.'); return; }
-    remember('scan.markup', String(markup));
-    var message = $('oMsg').value.trim();
+    var message = $('oMsg').value.trim(), files = [], k = 0, many = picked.length > 1;
+    function labelOf(id) { var q = null; S.quotes.forEach(function (x) { if (x.id === id) q = x; }); return q ? q.customer + ' (' + id + ')' : id; }
     setSaving(true, 'Starting…');
-    makeRecap(date, markup / 100).then(function (file) {
+    function build() {                                    /* one workbook after the other */
+      if (k >= picked.length) return Promise.resolve();
+      var id = picked[k++];
+      return makeRecap(id, (many ? k + ' of ' + picked.length + ': ' : '') + labelOf(id), date, RECAP_MARKUP / 100).then(function (file) { file.quotation = id; files.push(file); return build(); });
+    }
+    build().then(function () {
+      var warnings = [];
+      files.forEach(function (f) { f.warnings.forEach(function (w) { warnings.push(many ? labelOf(f.quotation) + ': ' + w : w); }); });
+      var what = many ? files.length + ' recaps' : 'Recap';
       if (mode === 'download') {
-        var url = URL.createObjectURL(new Blob([file.buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
-        var a = document.createElement('a'); a.href = url; a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
-        S.saving = false; closeSheet(); toast('Recap downloaded');
-        if (file.warnings.length) openSheet({ type: 'info', title: 'Recap downloaded, with remarks', text: file.warnings.join(' ') });
+        files.forEach(function (f, i) {
+          setTimeout(function () {                        /* a short pause between files, or browsers keep only the first */
+            var url = URL.createObjectURL(new Blob([f.buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+            var a = document.createElement('a'); a.href = url; a.download = f.name; document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+          }, i * 700);
+        });
+        S.saving = false; closeSheet(); toast(what + ' downloaded');
+        if (warnings.length) openSheet({ type: 'info', title: what + ' downloaded, with remarks', text: warnings.join(' ') });
         return;
       }
       formMsg('Sending…');
-      return api('send', { quotation: S.qid, to: to, data: file.base64, by: S.name, message: message }, 180000).then(function (j) {
+      return api('send', { files: files.map(function (f) { return { quotation: f.quotation, data: f.base64 }; }), to: to, by: S.name, message: message }, 180000).then(function (j) {
         S.saving = false; closeSheet();
-        toast('Recap sent to ' + j.sent + (j.sent === 1 ? ' person' : ' people'));
-        if (file.warnings.length) openSheet({ type: 'info', title: 'Recap sent, with remarks', text: file.warnings.join(' ') });
+        toast(what + ' sent to ' + j.sent + (j.sent === 1 ? ' person' : ' people'));
+        if (warnings.length) openSheet({ type: 'info', title: what + ' sent, with remarks', text: warnings.join(' ') });
       });
     }).catch(function (e) {
       if (e && e.error === 'signed_out') { showGate(problemText(e)); return; }
@@ -2000,7 +2242,9 @@ var Recap = (function () {
     S.seq++;
     setSaving(true, 'Saving…');
     var was = S.qid;
-    var first = metaChanged ? api('quote_edit', { quotation: was, customer: customer, newId: number }) : Promise.resolve({ quotation: S.quote, stamp: S.stamp });
+    var edit = { quotation: was, customer: customer, newId: number };
+    if (sh.sameCustomerOk === customer) edit.confirm = true;                 /* the warning was shown for this name already */
+    var first = metaChanged ? api('quote_edit', edit) : Promise.resolve({ quotation: S.quote, stamp: S.stamp });
     first.then(function (j) {
       if (j.quotation.id !== was) {                    /* the copy follows the new number */
         if (S.cache[was]) { S.cache[j.quotation.id] = S.cache[was]; delete S.cache[was]; }
@@ -2013,7 +2257,7 @@ var Recap = (function () {
       S.seq++; S.saving = false;
       closeSheet(); toast(shareChanged && !metaChanged ? (share.length ? 'Shared with ' + share.join(', ') : 'No longer shared') : 'Quotation saved');
       return loadAll(S.qid);
-    }).catch(function (e) { writeFailed(e, 'saved'); });
+    }).catch(function (e) { if (e && e.error === 'duplicate_customer') sh.sameCustomerOk = customer; writeFailed(e, 'saved'); });
   }
   function deleteQuote() {
     if (S.saving || !S.quote) return;
@@ -2058,18 +2302,38 @@ var Recap = (function () {
     }).catch(function (e) { writeFailed(e, 'put back'); });
   }
 
-  function createQuote() {
-    var name = $('fCustomer').value.replace(/\s+/g, ' ').trim();
+  function createQuote(anyway) {
+    var sh = S.sheet, name = $('fCustomer').value.replace(/\s+/g, ' ').trim();
     if (!name) { formMsg('Type the customer’s name.'); return; }
     if (S.saving) return;
     S.seq++;
     setSaving(true, 'Starting…');
-    api('create', { customer: name, by: S.name, day: today6() }).then(function (j) {
+    var body = { customer: name, by: S.name, day: today6() };
+    if (anyway) body.confirm = true;
+    api('create', body).then(function (j) {
       S.seq++; S.saving = false;
       closeSheet();
       toast(j.quotation.id + ' started');
       return loadAll(j.quotation.id);
-    }).catch(function (e) { writeFailed(e, 'started'); });
+    }).catch(function (e) {
+      if (e && e.error === 'duplicate_customer' && S.sheet === sh) {      /* show what exists and let the person decide */
+        S.seq++; S.saving = false; sh.customer = name; sh.dup = e.existing || [];
+        openSheet(sh); return;
+      }
+      if (offlineError(e)) {
+        /* no connection: start it on this device, with a number that cannot clash; it is sent when the connection is back */
+        S.seq++; S.saving = false; S.offline = true;
+        var key = function (t) { return String(t).toLowerCase().replace(/[^a-z0-9]+/g, ''); };
+        var twins = S.quotes.filter(function (x) { return key(x.customer) === key(name); });
+        if (twins.length && !anyway && S.sheet === sh) { sh.customer = name; sh.dup = twins.map(function (x) { return { id: x.id, customer: x.customer, owner: x.owner, at: x.at, open: true }; }); openSheet(sh); return; }
+        var abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', tail = ''; for (var i = 0; i < 3; i++) tail += abc.charAt(Math.floor(Math.random() * abc.length));
+        var qid = 'SQ' + today6() + '-' + tail;
+        outAdd({ k: 'create', qid: qid, customer: name, day: today6() });
+        closeSheet(); toast(qid + ' started on this device. It uploads when the connection is back.');
+        switchTo(qid); return;
+      }
+      writeFailed(e, 'started');
+    });
   }
 
   /* ---------- scanning ---------- */
@@ -2530,13 +2794,18 @@ var Recap = (function () {
     else if (act === 'new-item') openSheet({ type: 'newitem', ean: sh && sh.ean ? sh.ean : '', code: sh && sh.code, via: 'new' });
     else if (act === 'save-line') saveLine();
     else if (act === 'save-mine') { if (sh && sh.type === 'newitem') { sh.conflict = null; saveNewItem(true); } else if (sh) { sh.conflict = null; saveLine(true); } }
-    else if (act === 'keep-theirs') { closeSheet(); render(); toast('Kept the colleague’s version'); }
+    else if (act === 'keep-theirs') { var hadOp = sh && sh.outOp; if (hadOp) { outDrop(hadOp); relay(); } closeSheet(); render(); toast('Kept the colleague’s version'); if (hadOp) loadAll(S.qid); }
+    else if (act === 'out-try') { toast('Trying to upload…'); outFlush(); refreshQuiet(); }
+    else if (act === 'out-review') outReview();
+    else if (act === 'out-discard') { outDrop(Number(b.getAttribute('data-n'))); S.sheet = null; $('veil').hidden = true; if (outStuck().length) outReview(); loadAll(S.qid); }
     else if (act === 'save-new') saveNewItem();
     else if (act === 'remove-line') removeLine();
     else if (act === 'photo-del') deletePhoto(b.getAttribute('data-photo'));
     else if (act === 'photo-drop') { keepNewItemFields(); sh.pending.splice(Number(b.getAttribute('data-i')), 1); openSheet(sh); }
     else if (act === 'sheet-close') closeSheet();
     else if (act === 'new-quote') openSheet({ type: 'newquote' });
+    else if (act === 'create-anyway') createQuote(true);
+    else if (act === 'open-existing') { var eid = b.getAttribute('data-id'); S.sheet = null; $('veil').hidden = true; S.saving = false; switchTo(eid); render(); }
     else if (act === 'output') { if (S.quote) openSheet({ type: 'output' }); }
     else if (act === 'output-send') output('send');
     else if (act === 'output-download') output('download');
@@ -2588,8 +2857,10 @@ var Recap = (function () {
   if (!CONNECTED) { S.status = 'unconfigured'; render(); return; }
   S.token = recall('scan.token'); S.name = recall('scan.name'); forget('scan.code');
   loadRecent();
-  if (S.token) { S.status = 'loading'; render(); loadAll(); }
-  else showGate('');
+  if (S.token) { S.status = 'loading'; render(); }
+  outLoad().then(function () {
+    if (S.token) loadAll(); else showGate('');
+  });
 })();
 </script>
 </body>
