@@ -261,6 +261,16 @@ button { cursor: pointer; }
 .start p { margin: 0 0 14px; color: var(--muted); font-size: 15px; }
 .start .btn { width: 100%; margin-top: 4px; }
 .start .start-more { margin-top: 14px; font-size: 14px; }
+.ph img { cursor: zoom-in; }
+.viewer { position: fixed; inset: 0; z-index: 60; background: #0b0f13; display: flex; flex-direction: column; }
+.viewer[hidden] { display: none; }
+.viewer-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px; color: #dfe6ec; font-size: 14px; }
+.viewer-box { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y pinch-zoom; }
+.viewer-box img { display: block; width: 100%; height: auto; cursor: zoom-in; }
+.viewer-box img.is-zoomed { width: 300%; max-width: none; cursor: zoom-out; }
+.scan-actions .btn { text-align: center; }
+#fName, #typeIn { text-transform: uppercase; }
+#typeIn::placeholder { text-transform: none; }
 .new-tag { background: #B42318; color: #fff; border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 700; letter-spacing: .04em; vertical-align: middle; }
 .alike .pick { padding: 7px 0; }
 .alike .pick b { font-size: 17px; }
@@ -324,18 +334,22 @@ button { cursor: pointer; }
       <button class="btn solid" data-act="read-text">Read item number</button>
     </div>
     <div class="scan-actions">
-      <label class="btn" for="photoIn">Photo of barcode</label>
-      <button class="btn" data-act="type-toggle">Type the barcode</button>
+      <label class="btn" for="photoIn">Photo of number or barcode</label>
+      <button class="btn" data-act="type-toggle">Type number or barcode</button>
     </div>
     <input id="photoIn" type="file" accept="image/*" capture="environment" hidden>
     <input id="ocrIn" type="file" accept="image/*" capture="environment" hidden>
     <div class="type-row" id="typeRow" hidden>
-      <input id="typeIn" inputmode="numeric" autocomplete="off" placeholder="EAN digits" aria-label="EAN digits">
+      <input id="typeIn" inputmode="text" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="40" placeholder="Item number or barcode" aria-label="Item number or barcode">
       <button class="btn" data-act="type-go">Look up</button>
     </div>
   </div>
 </div>
 
+<div id="viewer" class="viewer" hidden>
+  <div class="viewer-top"><span id="viewerMsg">Loading the photo…</span><button class="scan-close" data-act="viewer-close">Close</button></div>
+  <div class="viewer-box"><img id="viewerImg" alt="" data-act="viewer-zoom"></div>
+</div>
 <input id="newCamIn" type="file" accept="image/*" capture="environment" hidden>
 <input id="newPhotoIn" type="file" accept="image/*" multiple hidden>
 
@@ -551,6 +565,7 @@ var ItemRead = (function () {
       seen[t] = true; out.push(t);
     }
     function variants(t) {
+      if (!/\d/.test(t)) return;                  /* a word without any digit is a word, not an item number (LABEL, SPONGE) */
       add(t);
       var cut = t.search(/[.\-]/), headEnd = cut < 0 ? t.length : cut;
       var head = t.slice(0, headEnd).replace(/[OQDIL|ZSBG]/g, function (c) { return LOOKALIKE[c]; });
@@ -565,12 +580,79 @@ var ItemRead = (function () {
     }
     return out;
   }
+  /* ----- keeping distractors out -----
+     A label usually shows more numbers than the item number. Three rules, each from a measured case:
+     1. The digits printed under a barcode are not an item number. A run of digits that forms a valid EAN
+        (13 digits over one or several groups, or one group of 8, 12 or 14) is skipped, unless it is an item number itself.
+     2. When a number and a longer number that begins with it were both read (24584 and 24584.LINEA), the longer one is what is printed.
+     3. Very short plain numbers (up to 4 digits) turn up in product names; they are dropped when a full item number was read too. */
+  function gtinOk(d) {
+    var n = d.length, sum = 0;
+    for (var i = 0; i < n - 1; i++) { var v = d.charCodeAt(n - 2 - i) - 48; sum += i % 2 === 0 ? v * 3 : v; }
+    return (10 - sum % 10) % 10 === d.charCodeAt(n - 1) - 48;
+  }
+  /* the ways an EAN is printed in groups: 4 008033 408448, 4008033 408448, 4 008033408448, 0 12345 67890 5, 4008 0338 */
+  var EAN_GROUPS = { '1,6,6': 1, '7,6': 1, '1,12': 1, '1,5,5,1': 1, '4,4': 1 };
+  /* parts: the words of the text; lines: for each word, the line it stands on (optional). An EAN never runs over two lines. */
+  function eanMask(parts, index, lines) {
+    var mask = [], i = 0;
+    while (i < parts.length) {
+      var hit = -1;
+      if (/^\d+$/.test(parts[i])) {
+        var cat = '', lens = [];
+        for (var j = i; j < parts.length && /^\d+$/.test(parts[j]) && cat.length + parts[j].length <= 14 && (!lines || lines[j] === lines[i]); j++) {
+          cat += parts[j]; lens.push(parts[j].length);
+          var shape = j === i ? (cat.length === 8 || cat.length === 12 || cat.length === 13 || cat.length === 14) : EAN_GROUPS[lens.join(',')] === 1;
+          if (shape && gtinOk(cat) && index[cat] === undefined) hit = j;
+        }
+      }
+      if (hit >= 0) { for (var k = i; k <= hit; k++) mask[k] = true; i = hit + 1; } else i++;
+    }
+    return mask;
+  }
+  function withoutEans(text, index) {
+    return String(text || '').split('\n').map(function (line) {
+      var parts = line.trim().split(/\s+/), mask = eanMask(parts, index);
+      return parts.filter(function (x, k) { return !mask[k]; }).join(' ');
+    }).join('\n');
+  }
+  function refine(keys) {
+    var full = keys.some(function (k) { return k.length >= 5; });
+    return keys.filter(function (a) {
+      if (full && a.length <= 4 && /^\d+$/.test(a)) return false;
+      return !keys.some(function (b) { return b.length > a.length && b.indexOf(a) === 0; });
+    });
+  }
+  /* Letters and digits that the reader mixes up count as the same character, anywhere in the number:
+     1231.0YS.ECI is read for 1231.OYS.ECI, 4O844 for 40844, 2O1EC1 for 201ECI. Every item number is filed under
+     its "look-alike spelling"; a word from the picture finds the item numbers filed under its own. When two real
+     item numbers share a spelling, both are returned and the app asks. */
+  function alike(t) { return t.replace(/[OQD]/g, '0').replace(/[IL|]/g, '1').replace(/S/g, '5').replace(/B/g, '8').replace(/Z/g, '2').replace(/G/g, '6'); }
+  var filed = { index: null, map: null };
+  function filedUnder(index) {
+    if (filed.index !== index) {
+      var m = {};
+      for (var k in index) { var c = alike(k); if (m[c]) m[c].push(k); else m[c] = [k]; }
+      filed = { index: index, map: m };
+    }
+    return filed.map;
+  }
+  function exactKeys(text, index) {
+    var toks = tokens(text), keys = [], seen = {}, map = filedUnder(index);
+    function add(k) { if (!seen[k]) { seen[k] = true; keys.push(k); } }
+    for (var i = 0; i < toks.length; i++) {
+      if (index[toks[i]] !== undefined) add(toks[i]);                    /* read exactly as written: first */
+      var same = map[alike(toks[i])];
+      if (same) same.forEach(add);
+    }
+    return { keys: keys, toks: toks };
+  }
   /* index: object mapping UPPERCASE item number -> item number as written. Returns up to `limit` item numbers, best first. */
   function match(text, index, itemsUpper, limit, exactOnly) {
     limit = limit || 6;
-    var toks = tokens(text), found = [], seen = {};
+    var ex = exactKeys(withoutEans(text, index), index), toks = ex.toks, found = [], seen = {};
     function take(key, score) { if (!seen[key]) { seen[key] = true; found.push({ item: index[key], score: score + key.length / 100 }); } }
-    for (var i = 0; i < toks.length; i++) if (index[toks[i]] !== undefined) take(toks[i], 2);
+    refine(ex.keys).forEach(function (k) { take(k, 2); });
     if (!found.length && itemsUpper && !exactOnly) {
       for (var t = 0; t < toks.length; t++) {
         var tok = toks[t];
@@ -584,6 +666,24 @@ var ItemRead = (function () {
     found.sort(function (a, b) { return b.score - a.score; });
     if (found.length && found[0].score < 2) limit = Math.min(limit, 3);     /* near-misses only: keep the list short */
     return found.slice(0, limit).map(function (f) { return f.item; });
+  }
+  /* The same exact matching, word by word, keeping how sure the text reader was of each word (0 to 100).
+     words: [{ text, confidence, line }] in reading order (line: the number of the line a word stands on). Returns [{ item, conf }], surest first; a number split over two words gets the lower of the two. */
+  function matchWords(words, index, limit, strict) {
+    var texts = words.map(function (w) { return String(w.text || '').trim(); }), where = words.map(function (w) { return w.line === undefined ? 0 : w.line; });
+    var mask = eanMask(texts, index, where), best = {}, order = [];
+    function take(keys, conf) { keys.forEach(function (k) { if (best[k] === undefined) { best[k] = conf; order.push(k); } else if (conf > best[k]) best[k] = conf; }); }
+    for (var i = 0; i < words.length; i++) {
+      if (mask[i]) continue;
+      var c = Number(words[i].confidence) || 0;
+      take(exactKeys(texts[i], index).keys, c);
+      if (words[i + 1] && !mask[i + 1] && where[i + 1] === where[i]) take(exactKeys(texts[i] + ' ' + texts[i + 1], index).keys, Math.min(c, Number(words[i + 1].confidence) || 0));
+    }
+    var keys = refine(order).sort(function (x, y) { return best[y] - best[x] || y.length - x.length; });
+    /* strict (the live camera): a word the reader was less than 50% sure of does not count, nor does a number it was
+       clearly less sure of (20 points) than of the best one. Measured: right reads mostly score above 55, stray ones below. */
+    if (strict && keys.length) { var top = best[keys[0]]; keys = keys.filter(function (k) { return best[k] >= 50 && best[k] >= top - 20; }); }
+    return keys.slice(0, limit || 6).map(function (k) { return { item: index[k], conf: best[k] }; });
   }
   /* Makes print stand out for the text reader: every pixel is compared with the average of its neighbourhood,
      so uneven light, coloured packaging and white stickers on grey all come out as dark text on white.
@@ -616,14 +716,14 @@ var ItemRead = (function () {
     octx.putImageData(img, 0, 0);
     return out;
   }
-  return { match: match, tokens: tokens, prep: prep };
+  return { match: match, matchWords: matchWords, tokens: tokens, prep: prep };
 })();
 
 /* ===== Building the internal recap workbook on this device ===== */
 var Recap = (function () {
   var LIB = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
   /* the empty recap workbook (header, styles, one pattern row), made from INTERNAL - RECAP - EL CORTE INGLES - EQ26000530.xls */
-  var TEMPLATE = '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';
+  var TEMPLATE = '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';
   var loading = null;
   function lib() {
     if (window.ExcelJS) return Promise.resolve(window.ExcelJS);
@@ -725,7 +825,7 @@ var Recap = (function () {
           r++;
         });
         ws.pageSetup.printArea = 'A1:K' + Math.max(r - 1, 5);
-        /* Email Format: every item under its developer (the name once per group); note and flag follow the recap sheet */
+        /* Email Format: every item under its developer (the name once per group); the note follows the recap sheet */
         placed.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : a[3] - b[3]; });
         var before = null;
         placed.forEach(function (p, i) {
@@ -733,7 +833,6 @@ var Recap = (function () {
           if (p[1] !== before) e.getCell(1).value = p[1];
           e.getCell(2).value = p[2];
           e.getCell(3).value = { formula: "IF('EQH - RECAP'!T" + p[3] + '="","",\'EQH - RECAP\'!T' + p[3] + ')' };
-          if (p[2].indexOf('NEW ITEM') !== 0) e.getCell(4).value = { formula: "IF('EQH - RECAP'!L" + p[3] + '="","",\'EQH - RECAP\'!L' + p[3] + ')' };
           before = p[1];
         });
         return wb.xlsx.writeBuffer().then(function (buffer) {
@@ -768,7 +867,7 @@ var Recap = (function () {
     cat: { at: '', items: [], byEan: {}, byItem: {}, upper: [], state: 'none' },   // none | loading | ready | empty | failed
     photos: {},                   // photo id -> data URL, kept while the page is open
     scan: { open: false, stream: null, live: false, paused: false, timer: null, last: null, cool: null, coolUntil: 0, starting: false, why: '',
-            sight: null, deciding: false, decideTimer: null, cycle: null, box: null, streak: {}, recent: {}, textOn: false, textReady: false, textFailed: false, textRun: 0, adding: false, retry: null, noteTimer: null }
+            sight: null, deciding: false, decideTimer: null, cycle: null, box: null, streak: {}, conf: {}, look: null, turn: 0, recent: {}, textOn: false, textReady: false, textFailed: false, textRun: 0, adding: false, retry: null, noteTimer: null }
   };
 
   function esc(s) {
@@ -1759,7 +1858,7 @@ var Recap = (function () {
   }
 
   /* ---------- sheets ---------- */
-  var VIA = { camera: 'Barcode read with the camera', photo: 'Barcode read from a photo', typed: 'Barcode typed in', text: 'Item number read by the camera', both: 'Barcode and item number agreed', find: 'Found by typing', picked: 'Chosen from similar item numbers' };
+  var VIA = { camera: 'Barcode read with the camera', photo: 'Barcode read from a photo', typed: 'Barcode typed in', text: 'Item number read by the camera', both: 'Barcode and item number agreed', find: 'Found by typing', typedno: 'Item number typed in', photono: 'Item number read from a photo', picked: 'Chosen from similar item numbers' };
 
   /* ----- item pictures -----
      Small pictures come from the Sheet, at most 12 per request, and are kept in memory while the page is open.
@@ -1814,10 +1913,10 @@ var Recap = (function () {
   function photoStripHtml(sh) {
     var html = '<div class="photos" id="photoStrip">';
     (sh.photos || []).forEach(function (id) {
-      html += '<span class="ph"><img alt="" data-photo="' + esc(id) + '"' + (S.thumbs[id] || S.photos[id] ? ' src="' + (S.thumbs[id] || S.photos[id]) + '"' : '') + '><button class="ph-x" data-act="photo-del" data-photo="' + esc(id) + '" aria-label="Remove this photo">×</button></span>';
+      html += '<span class="ph"><img alt="" data-act="photo-view" data-photo="' + esc(id) + '"' + (S.thumbs[id] || S.photos[id] ? ' src="' + (S.thumbs[id] || S.photos[id]) + '"' : '') + '><button class="ph-x" data-act="photo-del" data-photo="' + esc(id) + '" aria-label="Remove this photo">×</button></span>';
     });
     (sh.pending || []).forEach(function (p, i) {
-      html += '<span class="ph is-new"><img alt="" src="' + p.url + '"><button class="ph-x" data-act="photo-drop" data-i="' + i + '" aria-label="Remove this photo">×</button></span>';
+      html += '<span class="ph is-new"><img alt="" data-act="photo-view" data-i="' + i + '" src="' + p.url + '"><button class="ph-x" data-act="photo-drop" data-i="' + i + '" aria-label="Remove this photo">×</button></span>';
     });
     return html + '<label class="ph ph-add" for="newCamIn">Take photo</label><label class="ph ph-add" for="newPhotoIn">From album or files</label></div>';
   }
@@ -1852,7 +1951,7 @@ var Recap = (function () {
       if (n && sh.photos === undefined) { sh.photos = n.photos.slice(); }
       if (sh.pending === undefined) sh.pending = [];
       html = '<div class="sheet-no">New item <span class="tag new-tag">NEW</span></div><div class="sheet-meta">For something that is not in the item list' + (sh.ean ? ' (barcode ' + esc(sh.ean) + ')' : '') + '. Add photos and describe what the customer wants.</div>' +
-        '<label class="field"><span>Item name</span><input id="fName" autocomplete="off" maxlength="200" placeholder="What is it? For example: bamboo turner 30 cm" value="' + esc(sh.name !== undefined ? sh.name : (n ? n.name : '')) + '"></label>' +
+        '<label class="field"><span>Item name</span><input id="fName" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="200" value="' + esc(sh.name !== undefined ? sh.name : (n ? n.name : '')) + '"></label>' +
         photoStripHtml(sh) +
         '<label class="field"><span>Description</span><textarea id="fNote" rows="3" maxlength="1000">' + esc(sh.note !== undefined ? sh.note : (n ? n.note : '')) + '</textarea></label>' +
         '<label class="field"><span>Quantity</span><input id="fQty" inputmode="numeric" autocomplete="off" maxlength="40" value="' + esc(sh.qty !== undefined ? sh.qty : (n ? n.qty : '')) + '"></label>' +
@@ -2118,7 +2217,8 @@ var Recap = (function () {
 
   /* ---------- new items with photos ---------- */
   function shrinkPhoto(file) {
-    /* photos are saved at most 1600 px on the long side, as JPEG */
+    /* Photos are saved at most 2400 px on the long side, as a high-quality JPEG, so that print on the product stays readable.
+       (1600 px at lower quality before: small print was lost.) */
     var load = window.createImageBitmap
       ? window.createImageBitmap(file).then(function (b) { return { el: b, w: b.width, h: b.height }; })
       : Promise.reject(new Error('no createImageBitmap'));
@@ -2130,10 +2230,11 @@ var Recap = (function () {
         fr.readAsDataURL(file);
       });
     }).then(function (src) {
-      var s = Math.min(1, 1600 / Math.max(src.w, src.h));
+      var s = Math.min(1, 2400 / Math.max(src.w, src.h));
       var c = document.createElement('canvas'); c.width = Math.max(1, Math.round(src.w * s)); c.height = Math.max(1, Math.round(src.h * s));
       c.getContext('2d').drawImage(src.el, 0, 0, c.width, c.height);
-      var url = c.toDataURL('image/jpeg', 0.8), small = smallOf(src.el, src.w, src.h);
+      var url = c.toDataURL('image/jpeg', 0.9), small = smallOf(src.el, src.w, src.h);
+      [0.82, 0.72, 0.6].forEach(function (q) { if (url.length > 3400000) url = c.toDataURL('image/jpeg', q); });      /* a very busy photo: stay under what the storage accepts */
       return { url: url, data: url.slice(url.indexOf(',') + 1), turl: small, thumb: small.slice(small.indexOf(',') + 1) };
     });
   }
@@ -2194,11 +2295,26 @@ var Recap = (function () {
     var ids = Array.prototype.map.call(document.querySelectorAll('[data-thumb], img[data-photo]'), function (el) { return el.getAttribute('data-thumb') || el.getAttribute('data-photo'); });
     if (ids.length) wantThumbs(ids); else paintThumbs();
   }
+  /* a photo, full screen and in full quality; tapping it enlarges it three times, to read small print */
+  function viewPhoto(el) {
+    var sh = S.sheet, img = $('viewerImg'), id = el.getAttribute('data-photo'), msg = $('viewerMsg');
+    img.removeAttribute('src'); img.classList.remove('is-zoomed'); $('viewer').hidden = false;
+    function show(url) { img.src = url; msg.textContent = 'Tap the photo to enlarge it.'; }
+    if (!id) { var p = sh && sh.pending ? sh.pending[Number(el.getAttribute('data-i'))] : null; if (p) show(p.url); else closeViewer(); return; }
+    if (S.photos[id]) { show(S.photos[id]); return; }
+    msg.textContent = 'Loading the photo…';
+    if (S.thumbs[id]) img.src = S.thumbs[id];                                /* the small version meanwhile */
+    api('photo_get', { photo: id }, 60000).then(function (j) {
+      S.photos[id] = 'data:' + (j.mime || 'image/jpeg') + ';base64,' + j.data;
+      if (!$('viewer').hidden) show(S.photos[id]);
+    }).catch(function () { msg.textContent = 'The full photo could not be loaded. Check the connection.'; });
+  }
+  function closeViewer() { $('viewer').hidden = true; $('viewerImg').removeAttribute('src'); }
   function keepNewItemFields() {
     var sh = S.sheet; if (!sh || sh.type !== 'newitem') return;
     if ($('fNote')) sh.note = $('fNote').value;
     if ($('fQty')) sh.qty = $('fQty').value;
-    if ($('fName')) sh.name = $('fName').value;
+    if ($('fName')) sh.name = $('fName').value.toUpperCase();
   }
   function onNewPhotos(files) {
     var sh = S.sheet; if (!sh || sh.type !== 'newitem' || S.saving) return;
@@ -2216,7 +2332,7 @@ var Recap = (function () {
   function saveNewItem(force) {
     var sh = S.sheet; if (!sh || sh.type !== 'newitem' || S.saving) return;
     keepNewItemFields();
-    var note = (sh.note || '').trim(), qty = (sh.qty || '').trim(), itemName = (sh.name || '').replace(/\s+/g, ' ').trim();
+    var note = (sh.note || '').trim(), qty = (sh.qty || '').trim(), itemName = (sh.name || '').replace(/\s+/g, ' ').trim().toUpperCase();
     if (!itemName && !note && !sh.pending.length && !(sh.photos || []).length) { formMsg('Type a name, or add a photo or a description.'); return; }
     var id = sh.id || (sh.newId = sh.newId || newId()), isNew = !sh.id;
     S.seq++;
@@ -2280,14 +2396,15 @@ var Recap = (function () {
   }
 
   /* ---------- output: build the recap here, then send or download it ---------- */
-  function smallPhoto(dataUrl) {
-    /* pictures in the workbook are small: at most 400 px on the long side */
+  /* A photo for the workbook: shown small in its cell, but stored large, so that it stays sharp when a colleague
+     enlarges it in Excel to read the print. side: the longest side in pixels. */
+  function recapPhoto(dataUrl, side) {
     return new Promise(function (resolve, reject) {
       var im = new Image();
       im.onload = function () {
-        var s = Math.min(1, 400 / Math.max(im.naturalWidth, im.naturalHeight));
+        var s = Math.min(1, side / Math.max(im.naturalWidth, im.naturalHeight));
         var c = document.createElement('canvas'); c.width = Math.max(1, Math.round(im.naturalWidth * s)); c.height = Math.max(1, Math.round(im.naturalHeight * s));
-        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height);
         var url = c.toDataURL('image/jpeg', 0.85);
         resolve({ base64: url.slice(url.indexOf(',') + 1), w: c.width, h: c.height });
       };
@@ -2295,23 +2412,28 @@ var Recap = (function () {
       im.src = dataUrl;
     });
   }
+  /* how large the pictures in one workbook may be, so that it can still be emailed: few photos are kept large */
+  function recapSide(count) { return count <= 12 ? 1600 : count <= 24 ? 1280 : count <= 45 ? 1000 : 800; }
   function makeRecap(qid, label, date, markup) {
     formMsg('Fetching ' + label + ' and its AS400 data…');
     return api('output_data', { quotation: qid }, 120000).then(function (data) {
       if (!(data.lines || []).length) throw { error: 'local', text: label + ' has no lines yet. Untick it, or add lines first.' };
       var ids = [];
       data.lines.forEach(function (l) { if (l.type === 'new') (l.photos || []).slice(0, 3).forEach(function (p) { ids.push(p); }); });
-      var photos = {}, i = 0;
+      var photos = {}, i = 0, side = recapSide(ids.length);
       function next() {
         if (i >= ids.length) return Promise.resolve();
         var id = ids[i++];
         formMsg('Fetching photo ' + i + ' of ' + ids.length + ' for ' + label + '…');
         var have = S.photos[id] ? Promise.resolve(S.photos[id]) : api('photo_get', { photo: id }, 60000).then(function (j) { return (S.photos[id] = 'data:' + (j.mime || 'image/jpeg') + ';base64,' + j.data); });
-        return have.then(smallPhoto).then(function (ph) { photos[id] = ph; }, function () { /* a photo that cannot be fetched is reported in the file's warnings */ }).then(next);
+        return have.then(function (u) { return recapPhoto(u, side); }).then(function (ph) { photos[id] = ph; }, function () { /* a photo that cannot be fetched is reported in the file's warnings */ }).then(next);
       }
       return next().then(function () {
         formMsg('Building the file for ' + label + '…');
-        return Recap.build(data, photos, markup, date).catch(function (e) {
+        return Recap.build(data, photos, markup, date).then(function (file) {
+          if (side < 1600) file.warnings.push(label + ' has ' + ids.length + ' photos, so they are stored at ' + side + ' pixels to keep the file small enough to email.');
+          return file;
+        }).catch(function (e) {
           throw (e && e.message === 'library') ? { error: 'local', text: 'The file builder could not be downloaded. Check the connection and try again.' } : { error: 'local', text: 'The file could not be built (' + ((e && e.message) || 'unknown reason') + ').' };
         });
       });
@@ -2486,8 +2608,8 @@ var Recap = (function () {
   function scanMsg(t) { $('scanMsg').textContent = t || ''; }
   function idleMsg() {
     if (S.cat.state !== 'ready') return catalogLine() || 'The item list is not on this phone yet.';
-    if (!S.scan.live) return 'The live camera isn’t available here (' + (S.scan.why || 'not started') + '). Take a photo of the barcode, or use Read item number.';
-    return 'Point at the barcode or the printed item number. Each item is shown for you to check before it is added.' + (S.scan.textReady ? '' : ' The text reader is still loading; barcodes already work.');
+    if (!S.scan.live) return 'The live camera isn’t available here (' + (S.scan.why || 'not started') + '). Take a photo of the item number or the barcode, or type it.';
+    return 'Point at the printed item number or the barcode. Each item is shown for you to check before it is added.' + (S.scan.textReady ? '' : ' The text reader is still loading; barcodes already work.');
   }
   /* The phone's light, for dark corners. Only shown where the browser can switch it: Chrome on Android can,
      Safari on the iPhone cannot at present. Some phones report the light a moment after the camera starts. */
@@ -2510,7 +2632,7 @@ var Recap = (function () {
   }
   function openScan() {
     S.scan.open = true; S.scan.last = null; S.scan.cool = null;
-    S.scan.sight = null; S.scan.deciding = false; S.scan.cycle = null; S.scan.streak = {}; S.scan.recent = {}; S.scan.adding = false;
+    S.scan.sight = null; S.scan.deciding = false; S.scan.cycle = null; S.scan.streak = {}; S.scan.conf = {}; S.scan.look = null; S.scan.turn = 0; S.scan.recent = {}; S.scan.adding = false;
     hideNote();
     $('scan').hidden = false; $('typeRow').hidden = true;
     startCamera();
@@ -2725,6 +2847,7 @@ var Recap = (function () {
   }
 
   /* the text reader looks at the framed band again and again while the scan screen is open */
+  var LOOKS = [0, 1, 0, 1, 2];
   function startTextLoop() {
     if (S.scan.textOn) return;
     S.scan.textOn = true;
@@ -2742,35 +2865,61 @@ var Recap = (function () {
           var g = band.getContext('2d'), x0 = Math.max(0, box[0] - 0.05) * band.width, x1 = Math.min(1, box[1] + 0.05) * band.width;
           g.fillStyle = '#fff'; g.fillRect(x0, 0, x1 - x0, band.height);
         }
-        var looks = [function () { return ItemRead.prep(band, false); }, function () { return ItemRead.prep(band, true); }, function () { return band; }], i = 0;
-        function done(items) {
-          var streak = {};
-          items.forEach(function (it) { streak[it.item] = (S.scan.streak[it.item] || 0) + 1; });
-          S.scan.streak = streak; S.scan.cycle = { at: at, items: items };
+        /* One look per round, and the picture is fresh for each: as printed, or as light print on dark, or untouched.
+           While nothing is found the looks take turns; a look that found a number is used again at once, to confirm it.
+           (Before, one picture was read up to three times before a new one was taken, so a label that came into view
+           had to wait for all three.) */
+        var mode = S.scan.look !== null && S.scan.look !== undefined ? S.scan.look : LOOKS[S.scan.turn++ % LOOKS.length];
+        var pic = mode === 0 ? ItemRead.prep(band, false) : mode === 1 ? ItemRead.prep(band, true) : band;
+        function done(found) {
+          var items = found.map(function (f) { return f.it; }), streak = {}, conf = {}, before = S.scan.cycle;
+          found.forEach(function (f) { streak[f.it.item] = (S.scan.streak[f.it.item] || 0) + 1; conf[f.it.item] = f.conf; });
+          S.scan.streak = streak; S.scan.conf = conf; S.scan.cycle = { at: at, items: items };
+          S.scan.look = items.length ? mode : null;
           if (S.scan.open && !S.scan.paused) {
             if (S.scan.sight) { if (at >= S.scan.sight.at - 600) decideBarcode(); }
-            else textAlone(items);
+            else textAlone(items, before && at - before.at < 4000 ? before.items : []);
           }
-          setTimeout(cycle, 60);
+          setTimeout(cycle, 40);
         }
-        function look() {
-          if (i >= looks.length) { done([]); return; }
-          worker.setParameters({ tessedit_pageseg_mode: '6' }).then(function () { return worker.recognize(looks[i++]()); }).then(function (r) {
-            var found = ItemRead.match(r.data.text, S.cat.byItem, S.cat.upper, 6, true).map(itemAt);
-            if (found.length) done(found); else look();
-          }).catch(function () { done([]); });
-        }
-        look();
+        worker.setParameters({ tessedit_pageseg_mode: '6' }).then(function () { return worker.recognize(pic, {}, READ_WORDS); }).then(function (r) {
+          var words = [];
+          (r.data.lines || []).forEach(function (ln, n) { (ln.words || []).forEach(function (w) { words.push({ text: w.text, confidence: w.confidence, line: n }); }); });
+          var found = words.length ? ItemRead.matchWords(words, S.cat.byItem, 6, true)
+                                   : ItemRead.match(r.data.text, S.cat.byItem, null, 6, true).map(function (i) { return { item: i, conf: 0 }; });
+          done(found.map(function (f) { return { it: itemAt(f.item), conf: f.conf }; }));
+        }).catch(function () { done([]); });
       }
       cycle();
     }).catch(function () { S.scan.textOn = false; });
   }
-  /* no barcode in view: a printed number counts once it was read the same way twice in a row */
-  function textAlone(items) {
+  /* is another item number one character away from this one? (four in five are: 40844 and 40344, 14559 and 14550) */
+  function hasLookalike(itemNo) {
+    var u = String(itemNo).toUpperCase();
+    for (var i = 0; i < S.cat.upper.length; i++) if (S.cat.upper[i] !== u && oneEdit(u, S.cat.upper[i])) return true;
+    return false;
+  }
+  /* No barcode in view. A printed number counts
+       - at once, when the reader was sure of it (85% or more) and no other item number is one character away,
+         so that a misread could not have produced it;
+       - otherwise once it was read the same way twice in a row.
+     Two different numbers one character apart in two rounds are a misread of one of them: the app asks which. */
+  function textAlone(items, before) {
     if (S.scan.adding || S.scan.deciding) return;
     items.forEach(function (it) { if (isQuiet(it.item)) quiet(it.item); });          /* still in view: stay quiet */
     var fresh = items.filter(function (it) { return !isQuiet(it.item); });
     var steady = fresh.filter(function (it) { return (S.scan.streak[it.item] || 0) >= 2; });
+    if (!steady.length && fresh.length === 1 && items.length === 1) {
+      var one = fresh[0], u = one.item.toUpperCase();
+      var twin = (before || []).filter(function (x) { return x.item !== one.item && oneEdit(u, x.item.toUpperCase()); })[0];
+      if (twin) {
+        quiet(one.item); quiet(twin.item);
+        ask({ type: 'pick', title: 'Which item?', auto: true, via: 'text',
+              text: 'The camera read two item numbers that differ by one character. Tap the item in hand.', items: [one, twin] });
+        return;
+      }
+      if ((S.scan.conf[one.item] || 0) >= 85 && !extensionsOf(one.item, 1).length && !hasLookalike(one.item)) { confirmScan(one, 'text'); return; }
+    }
     if (!steady.length) return;
     var longer = extensionsOf(steady[0].item, 8);
     if (steady.length === 1 && items.length === 1 && !longer.length) { confirmScan(steady[0], 'text'); return; }
@@ -2799,30 +2948,62 @@ var Recap = (function () {
     });
   }
 
+  /* A photo taken in the scanner is searched for both: the barcode and the printed item number. When both are
+     there they must agree; when they do not, the app asks. */
   function onPhoto(file) {
     S.scan.paused = true;
     scanMsg('Reading the photo…');
     fileToSource(file).then(function (src) {
-      return Decoder.decodeStill(src.el, src.w, src.h, isKnownCode);
+      return Decoder.decodeStill(src.el, src.w, src.h, isKnownCode).catch(function () { return null; }).then(function (code) {
+        if (S.cat.state !== 'ready') return { code: code, found: [] };
+        var pic = canvasOf(src.el, src.w, src.h, null, 1600);
+        return readText([[ItemRead.prep(pic, false), 3], [ItemRead.prep(pic, true), 3], [pic, 3]]).then(function (found) { return { code: code, found: found }; },
+          function () { return { code: code, found: [], noText: true }; });          /* the text reader is not available: the barcode decides */
+      });
     }).then(function (r) {
-      if (r) { onCode(r.code, 'photo', r.sure); return; }
+      var code = r.code, found = r.found, hits = code ? itemsForEan(code.code) : [];
+      var agree = found.filter(function (f) { return hits.some(function (h) { return h.item === f.item; }); });
+      if (code && agree.length === 1) { confirmScan(agree[0], 'both', code.code); return; }
+      if (code && hits.length && found.length && !agree.length) {
+        ask({ type: 'pick', title: 'Barcode and item number differ', auto: true, via: 'photo', code: code.code,
+              text: 'The barcode ' + code.code + ' belongs to ' + hits.map(function (i) { return i.item; }).join(', ') + ', but the printed number reads ' + found.map(function (i) { return i.item; }).join(', ') + '. Tap the item in hand.',
+              items: hits.concat(found) });
+        return;
+      }
+      if (code && !hits.length && found.length) {
+        ask({ type: 'pick', title: 'Barcode not in the item list', auto: true, via: 'photono', code: code.code,
+              text: 'The barcode ' + code.code + ' is not in the item list. The printed number reads as below. Tap it if that is the item.', items: found, more: extensionsOf(found[0].item, 8) });
+        return;
+      }
+      if (code) { onCode(code.code, 'photo', code.sure); return; }
+      if (found.length === 1 && !extensionsOf(found[0].item, 1).length) { confirmScan(found[0], 'photono'); return; }
+      if (found.length) { S.scan.paused = true; $('scan').classList.add('is-hit'); showRead(found, 'photono'); return; }
       resumeLive();
-      scanMsg('No barcode found in that photo. Fill the frame with the barcode, keep it sharp, and try again.');
+      scanMsg(r.noText ? 'No barcode found in that photo, and the text reader could not be downloaded. Check the connection, or type the item number.'
+                       : 'No item number or barcode found in that photo. Move closer so the number fills the picture, keep it sharp, and try again.');
     }).catch(function () {
       resumeLive();
       scanMsg('That photo couldn’t be opened. Take it again.');
     });
   }
 
+  /* Typed in the scanner: an item number (the usual case), a barcode, or the start of either. */
   function typedLookup() {
-    var d = Decoder.digitsOnly($('typeIn').value);
-    if (d.length < 8 || d.length > 14) { scanMsg('An EAN has 8, 12, 13 or 14 digits. This one has ' + d.length + '.'); return; }
-    if (!isKnownCode(d) && !Decoder.checkDigitOk(d)) { scanMsg('That number’s check digit doesn’t add up. Check it against the label.'); return; }
+    var raw = $('typeIn').value.replace(/\s+/g, ' ').trim();
+    if (!raw) { scanMsg('Type the item number, or the digits of the barcode.'); return; }
+    if (S.cat.state !== 'ready') { scanMsg(catalogLine() || 'The item list is not on this phone yet.'); return; }
+    var it = itemByNumber(raw), d = Decoder.digitsOnly(raw);
+    if (it) { $('typeIn').value = ''; $('typeRow').hidden = true; S.scan.paused = true; confirmScan(it, 'typedno'); return; }
+    if (/^[\d \-]+$/.test(raw) && d.length >= 8 && d.length <= 14 && (isKnownCode(d) || Decoder.checkDigitOk(d))) { $('typeIn').value = ''; onCode(d, 'typed', true); return; }
     $('typeIn').value = '';
-    onCode(d, 'typed', true);
+    S.scan.paused = true; $('scan').classList.add('is-hit');
+    openSheet({ type: 'find', q: raw });                       /* not a complete number: show what matches it */
   }
 
   /* ---------- reading a printed item number ---------- */
+  /* what the text reader is asked for: the text, and for the live camera its words with how sure it is of each.
+     (By default it also builds two long reports per picture that nothing here uses.) */
+  var READ_TEXT_ONLY = { text: true, blocks: false, hocr: false, tsv: false }, READ_WORDS = { text: true, blocks: true, hocr: false, tsv: false };
   var ocrWorker = null;
   function textReader() {
     if (ocrWorker) return ocrWorker;
@@ -2853,7 +3034,7 @@ var Recap = (function () {
       function next() {
         if (i >= passes.length) return [];
         var p = passes[i++];
-        return worker.setParameters({ tessedit_pageseg_mode: String(p[1]) }).then(function () { return worker.recognize(p[0]); }).then(function (r) {
+        return worker.setParameters({ tessedit_pageseg_mode: String(p[1]) }).then(function () { return worker.recognize(p[0], {}, READ_TEXT_ONLY); }).then(function (r) {
           var found = ItemRead.match(r.data.text, S.cat.byItem, S.cat.upper, 6).map(itemAt);     /* the index gives positions in the item list */
           return found.length ? found : next();
         });
@@ -2861,12 +3042,12 @@ var Recap = (function () {
       return next();
     });
   }
-  function showRead(found) {
+  function showRead(found, via) {
     if (!found.length) {
       openSheet({ type: 'notfound', title: 'No item number read', text: 'Nothing in the picture matches an item number from the item list. Move closer so the number fills the frame, or find the item by typing.' });
       return;
     }
-    openSheet({ type: 'pick', title: 'Which item?', auto: true, via: 'text', text: 'Read from the picture. Tap the item in hand.', items: found,
+    openSheet({ type: 'pick', title: 'Which item?', auto: true, via: via || 'text', text: 'Read from the picture. Tap the item in hand.', items: found,
                 more: siblings(found[0].item, 8).filter(function (s) { return !found.some(function (f) { return f.item === s.item; }); }) });
   }
   function readFailed() {
@@ -2883,16 +3064,9 @@ var Recap = (function () {
     var band = canvasOf(v, vw, vh, { x: 0, y: Math.round(vh * 0.25), w: vw, h: Math.round(vh * 0.5) }, 1600);
     var full = canvasOf(v, vw, vh, null, 1600);
     /* the framed band first: as printed, as light print on dark, untouched; then the whole frame */
-    readText([[ItemRead.prep(band, false), 6], [ItemRead.prep(band, true), 6], [band, 6], [ItemRead.prep(full, false), 3], [ItemRead.prep(full, true), 3]]).then(showRead).catch(readFailed);
+    readText([[ItemRead.prep(band, false), 6], [ItemRead.prep(band, true), 6], [band, 6], [ItemRead.prep(full, false), 3], [ItemRead.prep(full, true), 3]]).then(function (found) { showRead(found); }).catch(readFailed);
   }
-  function onOcrPhoto(file) {
-    S.scan.paused = true;
-    scanMsg('Reading the item number…');
-    fileToSource(file).then(function (src) {
-      var pic = canvasOf(src.el, src.w, src.h, null, 1600);
-      return readText([[ItemRead.prep(pic, false), 3], [ItemRead.prep(pic, true), 3], [pic, 3]]);
-    }).then(showRead).catch(readFailed);
-  }
+  function onOcrPhoto(file) { onPhoto(file); }             /* the same reading as any photo: item number and barcode */
 
   /* ---------- events ---------- */
   /* ---------- the back button ----------
@@ -2922,6 +3096,7 @@ var Recap = (function () {
     if (Back.leaving) return;
     Back.armed = false;
     if (!$('gate').hidden) { leaveApp(); return; }      /* the sign-in screen: nothing to lose */
+    if (!$('viewer').hidden) { closeViewer(); armBack(); return; }
     if (S.sheet && S.sheet.type === 'leave') { leaveApp(); return; }      /* back twice: the person really wants to leave */
     if (S.sheet && S.saving) { armBack(); toast('Saving, one moment…'); return; }
     if (S.sheet) { closeSheet(); render(); armBack(); return; }
@@ -2973,6 +3148,13 @@ var Recap = (function () {
     else if (act === 'new-quote') openSheet({ type: 'newquote' });
     else if (act === 'create-anyway') createQuote(true);
     else if (act === 'start-quote') startQuote();
+    else if (act === 'photo-view') viewPhoto(b);
+    else if (act === 'viewer-close') closeViewer();
+    else if (act === 'viewer-zoom') {
+      var box = b.parentNode, fx = (ev.offsetX || 0) / Math.max(1, b.clientWidth), fy = (ev.offsetY || 0) / Math.max(1, b.clientHeight);
+      b.classList.toggle('is-zoomed');
+      if (b.classList.contains('is-zoomed')) { box.scrollLeft = fx * b.clientWidth - box.clientWidth / 2; box.scrollTop = fy * b.clientHeight - box.clientHeight / 2; }
+    }
     else if (act === 'torch') torchToggle();
     else if (act === 'open-existing') { var eid = b.getAttribute('data-id'); S.sheet = null; $('veil').hidden = true; S.saving = false; switchTo(eid); render(); }
     else if (act === 'output') { if (S.quote) openSheet({ type: 'output' }); }
@@ -3000,7 +3182,14 @@ var Recap = (function () {
     else if (act === 'refresh') { loadAll().then(function () { if (S.status === 'ready' && !S.offline) toast('Refreshed'); }); }
     else if (act === 'signout') signOut();
   });
-  document.addEventListener('input', function (ev) { if (ev.target && ev.target.id === 'findIn') renderFind(); });
+  document.addEventListener('input', function (ev) {
+    if (!ev.target) return;
+    if (ev.target.id === 'findIn') renderFind();
+    else if (ev.target.id === 'fName' || ev.target.id === 'typeIn') {            /* always in capitals, whatever the keyboard does */
+      var el = ev.target, up = el.value.toUpperCase();
+      if (up !== el.value) { var a = el.selectionStart, b = el.selectionEnd; el.value = up; try { el.setSelectionRange(a, b); } catch (e) { /* not supported */ } }
+    }
+  });
   document.addEventListener('keydown', function (ev) {
     if (ev.key !== 'Enter' || !ev.target) return;
     if (ev.target.id === 'typeIn') typedLookup();
