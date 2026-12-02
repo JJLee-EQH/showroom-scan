@@ -99,7 +99,7 @@ button { cursor: pointer; }
 /* ---------- list ---------- */
 .list { padding: 0 0 112px; }
 .row {
-  display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; align-items: start;
+  display: grid; grid-template-columns: 1fr auto 60px; gap: 2px 12px; align-items: start;
   width: 100%; text-align: left; background: var(--surface);
   border: 0; border-bottom: 1px solid var(--line); border-left: 4px solid transparent;
   padding: 12px 16px 12px 12px;
@@ -109,6 +109,11 @@ button { cursor: pointer; }
 .row-name { grid-column: 1; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
 .row-side { grid-row: 1; grid-column: 2; font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; padding-top: 4px; }
 .row-side svg { flex: none; }
+.row-pic { grid-column: 3; grid-row: 1 / span 2; align-self: start; }
+.row-pic .pic { display: block; width: 60px; height: 60px; background-color: #fff; border: 1px solid var(--line); box-sizing: border-box; }
+.row-pic .pic.is-none { display: flex; }
+.row-pic .pic.is-loading { background-color: var(--line); }
+.row-pic .pic.is-none { background: none; border-style: dashed; }
 .row-remark {
   grid-column: 1 / -1; margin-top: 6px; padding: 6px 10px; border-radius: 6px;
   background: var(--ok-bg); color: var(--ok); font-size: 15px; font-weight: 500; overflow-wrap: anywhere;
@@ -248,6 +253,14 @@ button { cursor: pointer; }
 .check-title { font-weight: 600; color: var(--ink); margin-bottom: 4px; }
 .alike { margin: 8px 0 4px; }
 .row-wait { grid-column: 1 / -1; font-size: 13px; color: var(--warn); margin-top: 4px; }
+#torchBtn { margin-left: auto; margin-right: 8px; }
+#torchBtn.is-on { background: #FFD54A; color: #1a1a1a; }
+.start { padding: 20px 16px 8px; }
+.start h2 { margin: 0 0 4px; font-size: 24px; font-weight: 600; }
+.start h3 { margin: 26px 0 4px; font-size: 15px; font-weight: 600; color: var(--muted); }
+.start p { margin: 0 0 14px; color: var(--muted); font-size: 15px; }
+.start .btn { width: 100%; margin-top: 4px; }
+.start .start-more { margin-top: 14px; font-size: 14px; }
 .new-tag { background: #B42318; color: #fff; border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 700; letter-spacing: .04em; vertical-align: middle; }
 .alike .pick { padding: 7px 0; }
 .alike .pick b { font-size: 17px; }
@@ -300,6 +313,7 @@ button { cursor: pointer; }
   <video id="video" playsinline muted autoplay></video>
   <div class="scan-top">
     <span class="scan-title">Scan</span>
+    <button class="scan-close" id="torchBtn" data-act="torch" aria-pressed="false" hidden>Light</button>
     <button class="scan-close" data-act="scan-close">Close</button>
   </div>
   <div id="scanNote" class="scan-note" role="status" hidden></div>
@@ -322,6 +336,7 @@ button { cursor: pointer; }
   </div>
 </div>
 
+<input id="newCamIn" type="file" accept="image/*" capture="environment" hidden>
 <input id="newPhotoIn" type="file" accept="image/*" multiple hidden>
 
 <div id="gate" class="gate" hidden>
@@ -747,7 +762,7 @@ var Recap = (function () {
     code: '', name: '',
     status: 'gate',               // unconfigured | gate | loading | ready | error
     problem: '',
-    quotes: [], qid: null, quote: null, lines: [], base: [], trash: 0, people: [], team: [], admin: false, pics: {}, upload: null, picAsk: false, token: '', gateNew: false, cache: {}, stamp: '', g: '', recent: [], checking: false,
+    quotes: [], qid: null, quote: null, lines: [], base: [], thumbs: {}, snap: null, trash: 0, people: [], team: [], admin: false, pics: {}, upload: null, picAsk: false, token: '', gateNew: false, cache: {}, stamp: '', g: '', recent: [], checking: false,
     sheet: null, saving: false,
     seq: 0, syncedAt: 0, offline: false,
     cat: { at: '', items: [], byEan: {}, byItem: {}, upper: [], state: 'none' },   // none | loading | ready | empty | failed
@@ -775,6 +790,8 @@ var Recap = (function () {
   function recall(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
   function forget(k) { try { localStorage.removeItem(k); } catch (e) { /* nothing to remove */ } }
   function clock(ms) { return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+  function openNow(qid) { try { if (qid) sessionStorage.setItem('scan.open', qid); else sessionStorage.removeItem('scan.open'); } catch (e) { /* private mode */ } }
+  function openBefore() { try { return sessionStorage.getItem('scan.open') || ''; } catch (e) { return ''; } }
   function newId() { return 'ln_' + Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-6); }
   function today6() { var d = new Date(); return String(d.getFullYear()).slice(2) + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2); }
 
@@ -987,10 +1004,50 @@ var Recap = (function () {
     });
   }
   function outSave() { return outDb('set', Out.ops); }
+  /* The device also keeps what it last showed: the list of quotations and the lines of the ones opened recently.
+     With it the app opens and stays usable when there is no connection at all. Signing out erases it. */
+  var snapTimer = null;
+  function snapDb(mode, value) {
+    return new Promise(function (resolve) {
+      try {
+        var open = indexedDB.open('showroom-scan-outbox', 1);
+        open.onupgradeneeded = function () { open.result.createObjectStore('kv'); };
+        open.onerror = function () { resolve(null); };
+        open.onsuccess = function () {
+          var tx = open.result.transaction('kv', mode === 'get' ? 'readonly' : 'readwrite'), st = tx.objectStore('kv');
+          var rq = mode === 'get' ? st.get('snap') : mode === 'set' ? st.put(value, 'snap') : st.delete('snap');
+          tx.oncomplete = function () { open.result.close(); resolve(mode === 'get' ? rq.result || null : true); };
+          tx.onerror = function () { open.result.close(); resolve(null); };
+        };
+      } catch (e) { resolve(null); }
+    });
+  }
+  function snapSoon() {
+    if (snapTimer) return;                                  /* one write is already on its way */
+    snapTimer = setTimeout(function () {
+      snapTimer = null;
+      if (!S.token || S.status !== 'ready') return;
+      snapDb('set', { name: S.name, admin: S.admin, at: Date.now(), quotes: S.quotes.filter(function (q) { return !q.pending; }), cache: S.cache, people: S.people, team: S.team, trash: S.trash });
+    }, 1500);
+  }
+  function snapLoad() {
+    return snapDb('get').then(function (v) {
+      if (!v || String(v.name || '').toLowerCase() !== String(S.name || '').toLowerCase()) return;
+      S.snap = v;
+    });
+  }
+  /* no connection when the app opens: show what this device last had */
+  function useSnap() {
+    var v = S.snap; if (!v) return false;
+    S.quotes = v.quotes || []; S.cache = v.cache || {}; S.people = v.people || []; S.team = v.team || []; S.trash = v.trash || 0; S.admin = !!v.admin;
+    S.syncedAt = v.at || 0; S.g = '';
+    withPendingQuotes();
+    return true;
+  }
   function outLoad() {
     return outDb('get').then(function (ops) {
       Out.ops = Array.isArray(ops) ? ops : []; Out.loaded = true;
-      Out.ops.forEach(function (o) { Out.n = Math.max(Out.n, o.n || 0); if (o.k === 'photo') S.photos[o.local] = 'data:image/jpeg;base64,' + o.data; });
+      Out.ops.forEach(function (o) { Out.n = Math.max(Out.n, o.n || 0); if (o.k === 'photo') { S.photos[o.local] = 'data:image/jpeg;base64,' + o.data; if (o.thumb) S.thumbs[o.local] = 'data:image/jpeg;base64,' + o.thumb; } });
     });
   }
   function outMine() { var me = String(S.name || '').toLowerCase(); return Out.ops.filter(function (o) { return String(o.who || '').toLowerCase() === me; }); }
@@ -1043,7 +1100,7 @@ var Recap = (function () {
     if (op.k === 'create') call = api('create', { customer: op.customer, id: op.qid, day: op.day, confirm: true }, 60000);
     else if (op.k === 'line') { var body = { quotation: op.qid, line: op.line }; if (!op.isNew) body.seen = op.seen || ''; call = api('line', body, 60000); }
     else if (op.k === 'unline') call = api('unline', { quotation: op.qid, id: op.id }, 60000);
-    else if (op.k === 'photo') call = api('photo_add', { quotation: op.qid, id: op.id, data: op.data }, 120000);
+    else if (op.k === 'photo') call = api('photo_add', { quotation: op.qid, id: op.id, data: op.data, thumb: op.thumb || '' }, 120000);
     else call = api('photo_del', { quotation: op.qid, id: op.id, photo: op.photo }, 60000);
     call.then(function (j) {
       Out.busy = false;
@@ -1056,7 +1113,7 @@ var Recap = (function () {
           if (twin.qty || twin.note) { op.state = 'conflict'; op.theirs = twin; }
         } else outDrop(op.n);
       } else {
-        if (op.k === 'photo' && j.photo) { S.photos[j.photo] = S.photos[op.local]; }
+        if (op.k === 'photo' && j.photo) { S.photos[j.photo] = S.photos[op.local]; if (S.thumbs[op.local]) S.thumbs[j.photo] = S.thumbs[op.local]; }
         outDrop(op.n);
       }
       outSave();
@@ -1096,8 +1153,8 @@ var Recap = (function () {
   function queuePhotos(lineId, pending) {
     pending.forEach(function (ph) {
       var local = 'local_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-      S.photos[local] = ph.url;
-      outAdd({ k: 'photo', qid: S.qid, id: lineId, data: ph.data, local: local });
+      S.photos[local] = ph.url; if (ph.turl) S.thumbs[local] = ph.turl;
+      outAdd({ k: 'photo', qid: S.qid, id: lineId, data: ph.data, thumb: ph.thumb || '', local: local });
     });
   }
   function describeOp(o) {
@@ -1154,7 +1211,7 @@ var Recap = (function () {
     keepCurrent();
   }
   /* the copy holds what the storage has, never the waiting changes: those are laid over it each time it is shown */
-  function keepCurrent() { if (S.quote && S.qid) S.cache[S.qid] = { quotation: S.quote, lines: S.base, stamp: S.stamp }; }
+  function keepCurrent() { if (S.quote && S.qid) S.cache[S.qid] = { quotation: S.quote, lines: S.base, stamp: S.stamp }; snapSoon(); }
   /* a list answer: the lines of quotations whose stamp had changed, and fresh names for the others */
   function fillCache(j) {
     (j.quotations || []).forEach(function (q) {
@@ -1170,27 +1227,40 @@ var Recap = (function () {
       S.seq++;
       var pq = null; S.quotes.forEach(function (x) { if (x.id === qid) pq = x; });
       applyOpen({ quotation: { id: qid, customer: pq ? pq.customer : qid, note: '', by: S.name, at: '', owner: S.name, shared: [], manage: true }, lines: (S.cache[qid] || {}).lines || [], stamp: '' });
-      remember('scan.qid', qid); render(); return Promise.resolve();
+      openNow(qid); render(); return Promise.resolve();
     }
     var seq = ++S.seq, cached = S.cache[qid];
-    if (cached) { applyOpen({ quotation: cached.quotation, lines: cached.lines, stamp: cached.stamp }); S.syncedAt = 0; S.checking = true; remember('scan.qid', qid); render(); }
+    if (cached) { applyOpen({ quotation: cached.quotation, lines: cached.lines, stamp: cached.stamp }); S.syncedAt = 0; S.checking = true; openNow(qid); render(); }
     else { S.quote = null; S.lines = []; S.base = []; S.qid = qid; S.status = 'loading'; render(); }
     loadsRunning++;
     function done() { loadsRunning--; S.seq++; S.checking = false; render(); }
     return api('open', { quotation: qid, stamp: cached ? cached.stamp : '' }).then(function (o) {
       if (seq !== S.seq) return;
-      applyOpen(o); remember('scan.qid', qid);
+      applyOpen(o); openNow(qid);
     }).then(done, function (e) { var mine = seq === S.seq; done(); if (mine) fail(e); });
   }
   function fail(e) {
     if (e && e.error === 'signed_out') { showGate(problemText(e)); return; }
     if (e && e.error === 'not_found' && S.qid) {             /* the open quotation was renamed or deleted on another phone */
       dropRecent(S.qid);
-      S.quote = null; S.qid = null; S.lines = []; forget('scan.qid');
+      S.quote = null; S.qid = null; S.lines = []; openNow('');
       if (S.scan.open) closeScan();
       toast('That quotation was renamed or deleted'); loadAll(); return;
     }
-    if (S.quote || S.quotes.length) { S.offline = true; render(); return; }       /* keep showing what was loaded */
+    if (!S.quote && !S.quotes.length && offlineError(e) && useSnap()) {         /* the app was opened without a connection */
+      S.status = 'ready'; S.offline = true;
+      if (S.cat.state !== 'ready') idbGet('catalog').then(function (saved) {      /* the item list kept on this device, for scanning and finding */
+        if (saved && saved.items && saved.items.length && S.cat.state !== 'ready') { useCatalog(saved.items, saved.at); render(); }
+      }).catch(function () { /* no item list on this device yet */ });
+      var back = openBefore();
+      if (back && (S.cache[back] || isPendingQuote(back))) { switchTo(back); return; }
+      render(); return;
+    }
+    if (S.quote || S.quotes.length) {                                           /* keep showing what was loaded */
+      S.offline = true; S.status = 'ready';
+      if (!S.quote && S.qid) { S.qid = null; toast('That quotation is not on this device yet. It opens when the connection is back.'); }
+      render(); return;
+    }
     S.status = 'error'; S.problem = problemText(e); render();
   }
 
@@ -1202,7 +1272,7 @@ var Recap = (function () {
     function done() { loadsRunning--; S.seq++; }          /* anything that started before this point is out of date now */
     if (!S.quote && !S.quotes.length) { S.status = 'loading'; render(); }
     keepCurrent();
-    var wanted = wantQid || S.qid || recall('scan.qid') || '';
+    var wanted = wantQid || S.qid || openBefore() || '';
     return api('list', { full: true, first: true, have: haveMap(wanted) }).then(function (j) {
       if (seq !== S.seq) return;
       S.quotes = j.quotations || []; S.g = j.g || '';
@@ -1213,17 +1283,17 @@ var Recap = (function () {
       fillCache(j);
       var pick = null;
       S.quotes.forEach(function (q) { if (q.id === wanted) pick = q; });
-      if (!pick && S.quotes.length && !wantQid) pick = S.quotes[0];
+      /* no quotation is opened by default: the app starts on "New quotation" (see the start screen) */
       setTimeout(outFlush, 300);
       if (!pick) { S.quote = null; S.qid = null; S.lines = []; S.status = 'ready'; S.offline = false; render(); return; }
       if (pick.pending) { S.status = 'ready'; S.offline = false; switchTo(pick.id); return; }
       var copy = S.cache[pick.id];
       if (copy && copy.stamp === pick.stamp) {                 /* the copy is current, or its lines just came with the list */
-        applyOpen({ quotation: copy.quotation, lines: copy.lines, stamp: copy.stamp }); remember('scan.qid', pick.id); render(); return;
+        applyOpen({ quotation: copy.quotation, lines: copy.lines, stamp: copy.stamp }); openNow(pick.id); render(); return;
       }
       return api('open', { quotation: pick.id }).then(function (o) {
         if (seq !== S.seq) return;
-        applyOpen(o); remember('scan.qid', pick.id); render();
+        applyOpen(o); openNow(pick.id); render();
       });
     }).then(done, function (e) { var mine = seq === S.seq; done(); if (mine) fail(e); });
   }
@@ -1256,6 +1326,7 @@ var Recap = (function () {
   /* ---------- access code ---------- */
   function showGate(msg) {
     S.status = 'gate'; S.token = ''; forget('scan.token'); forget('scan.code');
+    S.snap = null; clearTimeout(snapTimer); snapTimer = null; snapDb('clear'); openNow('');           /* nothing of the quotations stays on a signed-out device */
     S.quote = null; S.quotes = []; S.lines = []; S.cache = {}; S.g = '';
     if (S.scan.open) closeScan();
     S.sheet = null; $('veil').hidden = true;
@@ -1614,6 +1685,7 @@ var Recap = (function () {
     return '<button class="row is-marked' + (isNew ? ' is-extra' : '') + '" data-act="open-line" data-id="' + esc(l.id) + '">' +
       '<span class="row-no">' + (isNew ? esc(l.name || 'New item') + ' <span class="tag new-tag">NEW</span>' : esc(l.item)) + '</span>' +
       '<span class="row-side"><span>' + side + '</span></span>' +
+      '<span class="row-pic">' + (isNew ? (l.photos.length ? '<span class="pic is-loading" data-thumb="' + esc(l.photos[0]) + '"></span>' : '<span class="pic is-none">No photo</span>') : picSpan(l.item)) + '</span>' +
       (isNew ? '' : '<span class="row-name">' + esc(l.name) + '</span>') +
       (text ? '<span class="row-remark">' + esc(text) + '</span>' : '') +
       (l.pending ? '<span class="row-wait">Saved on this device, waiting to upload</span>' : '') +
@@ -1654,10 +1726,26 @@ var Recap = (function () {
         gate: '',
         loading: '<b>Loading…</b>',
         error: '<b>The quotations can’t be loaded</b>' + esc(S.problem) + '<br><br><button class="btn" data-act="refresh">Try again</button>',
-        ready: '<b>' + (S.quotes.length ? 'No quotation is open' : 'No quotation yet') + '</b>Start one when a customer arrives.<br><br><button class="btn primary" data-act="new-quote">New quotation</button>'
+        ready: ''
       }[S.status];
-      list.innerHTML = (msg ? '<div class="state">' + msg + '</div>' : '') + (S.status === 'ready'
+      var mine = S.quotes.filter(isMine).slice(0, 6), others = S.quotes.length - S.quotes.filter(isMine).length;
+      var start = S.status !== 'ready' ? '' :
+        '<div class="start"><h2>New quotation</h2><p>Type the customer’s name to start. Lines are added by scanning.</p>' +
+        '<label class="field"><span>Customer</span><input id="startCustomer" autocomplete="off" maxlength="120" enterkeyhint="go"></label>' +
+        '<button class="btn primary" data-act="start-quote">Start quotation</button>' +
+        (mine.length ? '<h3>Or continue one of yours</h3>' + mine.map(function (x) {
+          return '<button class="pick" data-act="open-existing" data-id="' + esc(x.id) + '"><b>' + esc(x.customer) + '</b><span>' + esc(x.id) + ', ' + x.lines + (x.lines === 1 ? ' line' : ' lines') + (x.pending ? ', not uploaded yet' : '') + '</span></button>';
+        }).join('') : '') +
+        (others ? '<p class="start-more">' + others + (others === 1 ? ' quotation' : ' quotations') + ' of colleagues ' + (others === 1 ? 'is' : 'are') + ' in the list at the top.</p>' : '') + '</div>';
+      var startHtml = (msg ? '<div class="state">' + msg + '</div>' : '') + start + (S.status === 'ready'
         ? '<div class="foot">Signed in as <b>' + esc(S.name) + '</b>' + (S.admin ? ' (admin)' : '') + '. <button class="text-btn" data-act="signout">Sign out</button> <button class="text-btn" data-act="change-password">Change password</button>' + (S.admin ? ' <button class="text-btn" data-act="pictures">Item pictures</button><span id="picNote" class="pic-note' + (S.upload && S.upload.running ? ' is-busy' : '') + '">' + esc(picNoteText()) + '</span>' : '') + '</div>' : '');
+      /* the screen is redrawn on every check; a name being typed must survive that */
+      if (list.getAttribute('data-start') !== startHtml) {
+        var was = $('startCustomer'), typed = was ? was.value : '', focused = was && document.activeElement === was, at = was ? was.selectionStart : 0;
+        list.innerHTML = startHtml; list.setAttribute('data-start', startHtml);
+        var now = $('startCustomer');
+        if (now && typed) { now.value = typed; if (focused) { now.focus(); try { now.setSelectionRange(at, at); } catch (e) { /* not supported */ } } }
+      }
       return;
     }
     var html = S.lines.map(rowHtml).join('');
@@ -1665,7 +1753,9 @@ var Recap = (function () {
     html += '<div class="foot"><button class="text-btn" data-act="new-quote">New quotation</button></div>' +
       '<div class="foot">' + (S.cat.state === 'ready' ? 'Item list: ' + S.cat.items.length.toLocaleString() + ' items' + (S.cat.at ? ', refreshed ' + new Date(S.cat.at).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '') + '. ' : '') +
       'Signed in as <b>' + esc(S.name) + '</b>' + (S.admin ? ' (admin)' : '') + '. <button class="text-btn" data-act="signout">Sign out</button> <button class="text-btn" data-act="change-password">Change password</button>' + (S.admin ? ' <button class="text-btn" data-act="pictures">Item pictures</button><span id="picNote" class="pic-note' + (S.upload && S.upload.running ? ' is-busy' : '') + '">' + esc(picNoteText()) + '</span>' : '') + '</div>';
+    list.removeAttribute('data-start');
     list.innerHTML = html;
+    picsOnScreen(); thumbsOnScreen();
   }
 
   /* ---------- sheets ---------- */
@@ -1713,7 +1803,7 @@ var Recap = (function () {
   }
   function picsOnScreen() {
     var items = Array.prototype.map.call(document.querySelectorAll('[data-pic]'), function (el) { return el.getAttribute('data-pic'); });
-    if (items.length) wantPics(items.slice(0, 24));
+    if (items.length) wantPics(items.slice(0, 120));         /* asked for 12 at a time */
   }
   function pickHtml(items) {
     return items.map(function (it) {
@@ -1724,12 +1814,12 @@ var Recap = (function () {
   function photoStripHtml(sh) {
     var html = '<div class="photos" id="photoStrip">';
     (sh.photos || []).forEach(function (id) {
-      html += '<span class="ph"><img alt="" data-photo="' + esc(id) + '"' + (S.photos[id] ? ' src="' + S.photos[id] + '"' : '') + '><button class="ph-x" data-act="photo-del" data-photo="' + esc(id) + '" aria-label="Remove this photo">×</button></span>';
+      html += '<span class="ph"><img alt="" data-photo="' + esc(id) + '"' + (S.thumbs[id] || S.photos[id] ? ' src="' + (S.thumbs[id] || S.photos[id]) + '"' : '') + '><button class="ph-x" data-act="photo-del" data-photo="' + esc(id) + '" aria-label="Remove this photo">×</button></span>';
     });
     (sh.pending || []).forEach(function (p, i) {
       html += '<span class="ph is-new"><img alt="" src="' + p.url + '"><button class="ph-x" data-act="photo-drop" data-i="' + i + '" aria-label="Remove this photo">×</button></span>';
     });
-    return html + '<label class="ph ph-add" for="newPhotoIn">Add photo</label></div>';
+    return html + '<label class="ph ph-add" for="newCamIn">Take photo</label><label class="ph ph-add" for="newPhotoIn">From album or files</label></div>';
   }
 
   function openSheet(sh) {
@@ -1916,7 +2006,7 @@ var Recap = (function () {
     if (focus) { try { focus.focus({ preventScroll: true }); } catch (e) { focus.focus(); } }
     if (sh.type === 'find') renderFind();
     if (sh.type === 'newitem') loadPhotos(sh.photos || []);
-    picsOnScreen();
+    picsOnScreen(); paintThumbs();
   }
   function closeSheet() {
     var sh = S.sheet;
@@ -2043,9 +2133,66 @@ var Recap = (function () {
       var s = Math.min(1, 1600 / Math.max(src.w, src.h));
       var c = document.createElement('canvas'); c.width = Math.max(1, Math.round(src.w * s)); c.height = Math.max(1, Math.round(src.h * s));
       c.getContext('2d').drawImage(src.el, 0, 0, c.width, c.height);
-      var url = c.toDataURL('image/jpeg', 0.8);
-      return { url: url, data: url.slice(url.indexOf(',') + 1) };
+      var url = c.toDataURL('image/jpeg', 0.8), small = smallOf(src.el, src.w, src.h);
+      return { url: url, data: url.slice(url.indexOf(',') + 1), turl: small, thumb: small.slice(small.indexOf(',') + 1) };
     });
+  }
+  /* a small version, 240 px on the long side: this is what lists and the photo strip show; it is a few kilobytes */
+  function smallOf(el, w, h) {
+    var s = Math.min(1, 240 / Math.max(w, h)), c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * s)); c.height = Math.max(1, Math.round(h * s));
+    var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(el, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.7);
+  }
+  var thumbsWaiting = {}, thumbQueue = [], thumbBusy = false;
+  function paintThumbs() {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-thumb]'), function (el) {
+      var id = el.getAttribute('data-thumb'), v = S.thumbs[id] || S.photos[id];
+      if (v && el.getAttribute('data-state') !== 'pic') { el.setAttribute('data-state', 'pic'); el.classList.remove('is-loading'); el.style.backgroundImage = 'url("' + v + '")'; }
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('img[data-photo]'), function (img) {
+      var id = img.getAttribute('data-photo'), v = S.thumbs[id] || S.photos[id];
+      if (v && img.getAttribute('src') !== v) img.src = v;
+    });
+  }
+  /* asks for the small versions of photos, 24 per request; a photo that has none yet is fetched in full once,
+     made small here, and its small version handed back to the Sheet for everyone */
+  function wantThumbs(ids) {
+    var need = [];
+    ids.forEach(function (id) { if (id && String(id).indexOf('local_') !== 0 && !S.thumbs[id] && !S.photos[id] && !thumbsWaiting[id] && need.indexOf(id) < 0) need.push(id); });
+    paintThumbs();
+    for (var n = 0; n < need.length; n += 24) (function (part) {
+      part.forEach(function (id) { thumbsWaiting[id] = true; });
+      api('thumbs', { photos: part }, 60000).then(function (j) {
+        part.forEach(function (id) {
+          var d = (j.thumbs || {})[id];
+          if (d) { S.thumbs[id] = 'data:image/jpeg;base64,' + d; delete thumbsWaiting[id]; }
+          else thumbQueue.push(id);
+        });
+        paintThumbs(); thumbNext();
+      }).catch(function () { part.forEach(function (id) { delete thumbsWaiting[id]; }); });
+    })(need.slice(n, n + 24));
+  }
+  function thumbNext() {
+    if (thumbBusy || !thumbQueue.length) return;
+    thumbBusy = true;
+    var id = thumbQueue.shift();
+    api('photo_get', { photo: id }, 60000).then(function (j) {
+      var full = 'data:' + (j.mime || 'image/jpeg') + ';base64,' + j.data;
+      return new Promise(function (resolve) {
+        var im = new Image();
+        im.onload = function () { var small = smallOf(im, im.naturalWidth, im.naturalHeight); S.thumbs[id] = small; resolve(small); };
+        im.onerror = function () { S.thumbs[id] = full; resolve(''); };
+        im.src = full;
+      });
+    }).then(function (small) {
+      paintThumbs();
+      if (small) api('thumb_put', { photo: id, thumb: small.slice(small.indexOf(',') + 1) }).catch(function () { /* the next phone will try */ });
+    }).catch(function () { /* the frame stays grey; opening the list again retries */ }).then(function () { delete thumbsWaiting[id]; thumbBusy = false; thumbNext(); });
+  }
+  function thumbsOnScreen() {
+    var ids = Array.prototype.map.call(document.querySelectorAll('[data-thumb], img[data-photo]'), function (el) { return el.getAttribute('data-thumb') || el.getAttribute('data-photo'); });
+    if (ids.length) wantThumbs(ids); else paintThumbs();
   }
   function keepNewItemFields() {
     var sh = S.sheet; if (!sh || sh.type !== 'newitem') return;
@@ -2065,15 +2212,7 @@ var Recap = (function () {
       if (S.sheet === sh) { openSheet(sh); if (room <= 0) formMsg('A line can hold 8 photos.'); }
     }).catch(function () { if (S.sheet === sh) { openSheet(sh); formMsg('That photo couldn’t be opened. Take it again.'); } });
   }
-  function loadPhotos(ids) {
-    ids.forEach(function (id) {
-      if (S.photos[id]) return;
-      api('photo_get', { photo: id }, 60000).then(function (j) {
-        S.photos[id] = 'data:' + (j.mime || 'image/jpeg') + ';base64,' + j.data;
-        var img = document.querySelector('img[data-photo="' + id + '"]'); if (img) img.src = S.photos[id];
-      }).catch(function () { /* the frame stays empty; reopening the line tries again */ });
-    });
-  }
+  function loadPhotos(ids) { wantThumbs(ids); }            /* the strip shows the small versions: one request for all of them */
   function saveNewItem(force) {
     var sh = S.sheet; if (!sh || sh.type !== 'newitem' || S.saving) return;
     keepNewItemFields();
@@ -2101,8 +2240,8 @@ var Recap = (function () {
         if (!sh.pending.length) return Promise.resolve();
         formMsg('Saving photo ' + (done + 1) + ' of ' + total + '…');
         var ph = sh.pending[0];
-        return api('photo_add', { quotation: S.qid, id: id, data: ph.data, by: S.name }, 120000).then(function (r) {
-          S.photos[r.photo] = ph.url; sh.pending.shift(); sh.photos = (sh.photos || []).concat([r.photo]); if (r.lines) tookLines(r); done++;
+        return api('photo_add', { quotation: S.qid, id: id, data: ph.data, thumb: ph.thumb || '', by: S.name }, 120000).then(function (r) {
+          S.photos[r.photo] = ph.url; if (ph.turl) S.thumbs[r.photo] = ph.turl; sh.pending.shift(); sh.photos = (sh.photos || []).concat([r.photo]); if (r.lines) tookLines(r); done++;
           return next();
         });
       }
@@ -2250,7 +2389,7 @@ var Recap = (function () {
         if (S.cache[was]) { S.cache[j.quotation.id] = S.cache[was]; delete S.cache[was]; }
         S.recent = S.recent.map(function (x) { return x === was ? j.quotation.id : x; }); remember('scan.recent', JSON.stringify(S.recent));
       }
-      S.quote = j.quotation; S.qid = j.quotation.id; if (j.stamp) S.stamp = j.stamp; keepCurrent(); remember('scan.qid', S.qid);
+      S.quote = j.quotation; S.qid = j.quotation.id; if (j.stamp) S.stamp = j.stamp; keepCurrent(); openNow(S.qid);
       return shareChanged ? api('share', { quotation: S.qid, 'with': share }) : j;
     }).then(function (j) {
       if (j.quotation) S.quote = j.quotation; if (j.stamp) S.stamp = j.stamp; keepCurrent();
@@ -2267,7 +2406,7 @@ var Recap = (function () {
       S.seq++; S.saving = false;
       closeSheet(); toast('Moved to the trash can');
       dropRecent(S.qid);
-      S.quote = null; S.qid = null; S.lines = []; forget('scan.qid');
+      S.quote = null; S.qid = null; S.lines = []; openNow('');
       return loadAll();
     }).catch(function (e) { writeFailed(e, 'deleted'); });
   }
@@ -2302,6 +2441,13 @@ var Recap = (function () {
     }).catch(function (e) { writeFailed(e, 'put back'); });
   }
 
+  /* the start screen's own field: the same steps as the New quotation window, which shows the progress and any warning */
+  function startQuote() {
+    var el = $('startCustomer'), name = el ? el.value.replace(/\s+/g, ' ').trim() : '';
+    if (!name) { if (el) el.focus(); toast('Type the customer’s name first'); return; }
+    openSheet({ type: 'newquote', customer: name });
+    createQuote(false);
+  }
   function createQuote(anyway) {
     var sh = S.sheet, name = $('fCustomer').value.replace(/\s+/g, ' ').trim();
     if (!name) { formMsg('Type the customer’s name.'); return; }
@@ -2343,6 +2489,25 @@ var Recap = (function () {
     if (!S.scan.live) return 'The live camera isn’t available here (' + (S.scan.why || 'not started') + '). Take a photo of the barcode, or use Read item number.';
     return 'Point at the barcode or the printed item number. Each item is shown for you to check before it is added.' + (S.scan.textReady ? '' : ' The text reader is still loading; barcodes already work.');
   }
+  /* The phone's light, for dark corners. Only shown where the browser can switch it: Chrome on Android can,
+     Safari on the iPhone cannot at present. Some phones report the light a moment after the camera starts. */
+  function torchTrack() { var st = S.scan.stream; return st && st.getVideoTracks ? st.getVideoTracks()[0] : null; }
+  function torchSetUp() {
+    S.scan.torch = false; var btn = $('torchBtn'); btn.hidden = true; btn.textContent = 'Light'; btn.setAttribute('aria-pressed', 'false'); btn.classList.remove('is-on');
+    function look() {
+      var t = torchTrack(); if (!t || !t.getCapabilities) return;
+      var caps = {}; try { caps = t.getCapabilities() || {}; } catch (e) { caps = {}; }
+      if (caps.torch) $('torchBtn').hidden = false;
+    }
+    look(); setTimeout(look, 700); setTimeout(look, 2000);
+  }
+  function torchToggle() {
+    var t = torchTrack(); if (!t) return;
+    var on = !S.scan.torch;
+    t.applyConstraints({ advanced: [{ torch: on }] }).then(function () {
+      S.scan.torch = on; var btn = $('torchBtn'); btn.textContent = on ? 'Light on' : 'Light'; btn.setAttribute('aria-pressed', on ? 'true' : 'false'); btn.classList.toggle('is-on', on);
+    }).catch(function () { toast('This phone does not let the page switch the light.'); $('torchBtn').hidden = true; });
+  }
   function openScan() {
     S.scan.open = true; S.scan.last = null; S.scan.cool = null;
     S.scan.sight = null; S.scan.deciding = false; S.scan.cycle = null; S.scan.streak = {}; S.scan.recent = {}; S.scan.adding = false;
@@ -2360,6 +2525,7 @@ var Recap = (function () {
   function stopCamera() {
     S.scan.live = false; clearTimeout(S.scan.timer);
     if (S.scan.stream) { S.scan.stream.getTracks().forEach(function (t) { t.stop(); }); S.scan.stream = null; }
+    S.scan.torch = false; $('torchBtn').hidden = true;                 /* stopping the camera switches the light off */
     $('video').srcObject = null;
   }
   function cameraFailed(why) {
@@ -2379,6 +2545,7 @@ var Recap = (function () {
       clearTimeout(slow); S.scan.starting = false;
       if (!S.scan.open) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
       S.scan.stream = stream;
+      torchSetUp();
       var v = $('video'); v.srcObject = stream;
       var p = v.play(); if (p && p.catch) p.catch(function () { /* autoplay refusals surface as no frames */ });
       S.scan.live = true; S.scan.paused = !!S.sheet;
@@ -2805,6 +2972,8 @@ var Recap = (function () {
     else if (act === 'sheet-close') closeSheet();
     else if (act === 'new-quote') openSheet({ type: 'newquote' });
     else if (act === 'create-anyway') createQuote(true);
+    else if (act === 'start-quote') startQuote();
+    else if (act === 'torch') torchToggle();
     else if (act === 'open-existing') { var eid = b.getAttribute('data-id'); S.sheet = null; $('veil').hidden = true; S.saving = false; switchTo(eid); render(); }
     else if (act === 'output') { if (S.quote) openSheet({ type: 'output' }); }
     else if (act === 'output-send') output('send');
@@ -2836,6 +3005,7 @@ var Recap = (function () {
     if (ev.key !== 'Enter' || !ev.target) return;
     if (ev.target.id === 'typeIn') typedLookup();
     else if (ev.target.id === 'fCustomer') createQuote();
+    else if (ev.target.id === 'startCustomer') startQuote();
     else if (ev.target.id === 'fCustomer2' || ev.target.id === 'fNumber') saveQuote();
   });
   $('quoteSel').addEventListener('change', function () {
@@ -2846,6 +3016,7 @@ var Recap = (function () {
   $('photoIn').addEventListener('change', function () { var f = this.files && this.files[0]; this.value = ''; if (f) onPhoto(f); });
   $('ocrIn').addEventListener('change', function () { var f = this.files && this.files[0]; this.value = ''; if (f) onOcrPhoto(f); });
   $('newPhotoIn').addEventListener('change', function () { var fs = this.files; if (fs && fs.length) onNewPhotos(fs); this.value = ''; });
+  $('newCamIn').addEventListener('change', function () { var fs = this.files; if (fs && fs.length) onNewPhotos(fs); this.value = ''; });
   $('gateForm').addEventListener('submit', function (ev) { ev.preventDefault(); submitGate(); });
   document.addEventListener('visibilitychange', function () {
     if (S.scan.open) { if (document.hidden) stopCamera(); else startCamera(); }
@@ -2858,7 +3029,11 @@ var Recap = (function () {
   S.token = recall('scan.token'); S.name = recall('scan.name'); forget('scan.code');
   loadRecent();
   if (S.token) { S.status = 'loading'; render(); }
-  outLoad().then(function () {
+  /* sw.js, uploaded next to this file, keeps a copy of the page so that the app also opens without a connection */
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    try { navigator.serviceWorker.register('sw.js').catch(function () { /* the file is not there: the app works as before, but needs a connection to open */ }); } catch (e) { /* not available */ }
+  }
+  outLoad().then(snapLoad).then(function () {
     if (S.token) loadAll(); else showGate('');
   });
 })();
