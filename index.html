@@ -360,11 +360,13 @@ button { cursor: pointer; }
     <label class="field" id="gCodeBox" hidden><span>Invitation code (ask an admin)</span><input id="gCode" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
     <label class="field"><span>Your name</span><input id="gName" type="text" autocomplete="username" maxlength="60"></label>
     <div id="gPeople" class="chips" hidden></div>
-    <label class="field"><span id="gPassLabel">Password</span><input id="gPass" type="password" autocomplete="current-password"></label>
+    <label class="field" id="gResetBox" hidden><span>Code from the email (6 digits)</span><input id="gReset" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8"></label>
+    <label class="field" id="gPassBox"><span id="gPassLabel">Password</span><input id="gPass" type="password" autocomplete="current-password"></label>
     <label class="field" id="gPass2Box" hidden><span>The same password again</span><input id="gPass2" type="password" autocomplete="new-password"></label>
     <p class="form-msg" id="gMsg" role="alert"></p>
     <button class="btn primary" type="submit" id="gGo">Sign in</button>
     <button class="text-btn" type="button" id="gMode" data-act="gate-mode">First time here? Create your password</button>
+    <button class="text-btn" type="button" id="gForgot" data-act="gate-forgot">Forgot your password?</button>
   </form>
 </div>
 
@@ -861,7 +863,7 @@ var Recap = (function () {
     code: '', name: '',
     status: 'gate',               // unconfigured | gate | loading | ready | error
     problem: '',
-    quotes: [], qid: null, quote: null, lines: [], base: [], thumbs: {}, snap: null, trash: 0, people: [], team: [], admin: false, pics: {}, upload: null, picAsk: false, token: '', gateNew: false, cache: {}, stamp: '', g: '', recent: [], checking: false,
+    quotes: [], qid: null, quote: null, lines: [], base: [], thumbs: {}, snap: null, trash: 0, people: [], team: [], admin: false, pics: {}, upload: null, picAsk: false, token: '', gateNew: false, gate: 'in', gateStep: '', cache: {}, stamp: '', g: '', recent: [], checking: false,
     sheet: null, saving: false,
     seq: 0, syncedAt: 0, offline: false,
     cat: { at: '', items: [], byEan: {}, byItem: {}, upper: [], state: 'none' },   // none | loading | ready | empty | failed
@@ -895,7 +897,19 @@ var Recap = (function () {
   function today6() { var d = new Date(); return String(d.getFullYear()).slice(2) + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2); }
 
   /* ---------- storage (Google Sheet behind the web app URL) ---------- */
+  /* The storage lets one save through at a time. When it answers "busy" (another save, or a large upload, had its
+     turn), nothing was written: the request is simply sent again, up to three times in all, before anyone is told. */
   function api(action, extra, timeoutMs) {
+    var tries = 0;
+    function go() {
+      return apiOnce(action, extra, timeoutMs).catch(function (e) {
+        if (e && e.error === 'busy' && ++tries < 3) return new Promise(function (resolve) { setTimeout(resolve, 1500 * tries); }).then(go);
+        throw e;
+      });
+    }
+    return go();
+  }
+  function apiOnce(action, extra, timeoutMs) {
     var body = { token: S.token, action: action };
     Object.keys(extra || {}).forEach(function (k) { body[k] = extra[k]; });
     var ctl = ('AbortController' in window) ? new AbortController() : null;
@@ -923,14 +937,15 @@ var Recap = (function () {
     if (c === 'signed_out') return 'Please sign in again.';
     if (c === 'bad_login') return 'The name or the password isn’t right.';
     if (c === 'no_password') return 'This name has no password yet. Tap “First time here?” below and create one.';
-    if (c === 'has_password') return 'This name already has a password. Sign in with it, or ask an admin to reset it.';
+    if (c === 'has_password') return 'This name already has a password. Sign in with it, or tap “Forgot your password?”.';
     if (c === 'no_such_person') return 'That name isn’t in the team list. Ask an admin to add you to the tab “People”.';
     if (c === 'weak_password') return 'Use at least 8 characters for the password.';
-    if (c === 'locked') return 'Too many wrong passwords. Try again in ' + (e.minutes || 15) + ' minutes, or ask an admin to reset the password.';
+    if (c === 'locked') return 'Too many wrong passwords. Try again in ' + (e.minutes || 15) + ' minutes, or tap “Forgot your password?” to choose a new one by email.';
     if (c === 'not_admin') return 'Only admins can upload item pictures.';
     if (c === 'not_yours') return 'Only the owner of this quotation or an admin can do that.';
     if (c === 'not_set_up') return 'The storage has no access code yet. In the Sheet, use Scan tool > 2. Set the team access code.';
-    if (c === 'busy') return 'Someone else is saving at this moment. Save again.';
+    if (c === 'busy') return 'The storage is busy for a moment (another save or an upload is running). Nothing is lost: tap the button again.';
+    if (c === 'bad_reset_code') return 'That code isn’t right, or it has run out.' + (e.left ? ' ' + e.left + (e.left === 1 ? ' try' : ' tries') + ' left.' : ' Ask for a new code.');
     if (c === 'not_found') return 'That line or quotation is no longer in the Sheet. Refresh the list.';
     if (c === 'not_in_trash') return 'Only a quotation in the trash can can be deleted. Refresh the list.';
     if (c === 'duplicate_customer') return 'There is already a quotation for this customer' + (e.existing && e.existing[0] ? ' (started by ' + (e.existing[0].owner || 'a colleague') + ')' : '') + '. Tap Save again to keep this name anyway.';
@@ -941,7 +956,8 @@ var Recap = (function () {
     if (c === 'no_recipient') return 'Choose at least one person, or type an email address.';
     if (c === 'bad_email') return 'This is not an email address: ' + (e.detail || '') + '.';
     if (c === 'too_many_recipients') return 'A recap can go to 10 people at most.';
-    if (c === 'mail_quota') return 'The team account has reached today’s limit for sending email. Use Download only and send the file yourself.';
+    if (c === 'mail_quota') return S.status === 'gate' ? 'The team account has reached today’s limit for sending email. Try again tomorrow, or ask an admin to reset your password.'
+                                                       : 'The team account has reached today’s limit for sending email. Use Download only and send the file yourself.';
     if (c === 'file_too_big') return 'The recap files are too large to send together. Untick some quotations, or use Download only.';
     if (c === 'too_many_files') return 'At most 8 quotations fit in one email.';
     if (c === 'server_error' && /MailApp|send_mail|script\.send/i.test(e.detail || '')) return 'Sending email is not allowed yet. In the Sheet, use Scan tool > 5. Allow sending recaps by email, then deploy a new version.';
@@ -1153,6 +1169,12 @@ var Recap = (function () {
   function outWaiting() { return outMine().filter(function (o) { return o.state === 'wait'; }).length; }
   function outStuck() { return outMine().filter(function (o) { return o.state !== 'wait'; }); }
   function offlineError(e) { return !!e && (e.error === 'network' || e.error === 'http' || e.error === 'bad_response'); }
+  /* a save that could not go through right now but will later: no connection, the storage still busy after three
+     tries, or one of Google's passing hiccups. Such a save is kept on this device and uploaded by itself. */
+  function laterError(e) {
+    return offlineError(e) || (!!e && (e.error === 'busy' || (e.error === 'server_error' && /timed out|try again|service error|service unavailable|simultaneous|internal error/i.test(e.detail || ''))));
+  }
+  function savedHere(e) { return offlineError(e) || !e ? SAVED_HERE : 'Saved on this device. The storage is busy; it uploads by itself in a moment.'; }
   function outAdd(op) {
     op.n = ++Out.n; op.who = S.name; op.at = Date.now(); op.state = 'wait';
     Out.ops.push(op); outSave();
@@ -1224,7 +1246,11 @@ var Recap = (function () {
       outFlush();
     }).catch(function (e) {
       Out.busy = false;
-      if (offlineError(e) || (e && e.error === 'busy')) { S.offline = offlineError(e); render(); return; }      /* still down: the next check tries again */
+      if (laterError(e)) {                                       /* still down or busy: tried again at the next check, or sooner when it was only busy */
+        S.offline = offlineError(e); render();
+        if (!S.offline) setTimeout(outFlush, 5000);
+        return;
+      }
       if (e && e.error === 'signed_out') { showGate('Please sign in again. What you saved on this device is kept and uploads after you sign in.'); return; }
       if (e && e.error === 'conflict') { op.state = 'conflict'; op.theirs = e.line || {}; }
       else { op.state = 'failed'; op.why = e && e.error === 'not_found' ? 'the quotation or line is no longer there' : problemText(e); }
@@ -1437,21 +1463,40 @@ var Recap = (function () {
     render();
     try { ($('gName').value ? $('gPass') : $('gName')).focus(); } catch (e) { /* focus is a nicety */ }
   }
-  /* the sign-in screen has two faces: signing in, and creating a password the first time */
-  function gateMode(isNew) {
-    S.gateNew = !!isNew;
-    $('gIntro').textContent = isNew ? 'Create your own password. You need the invitation code once; after that you sign in with your name and password.' : 'Sign in with your name and your password.';
-    $('gCodeBox').hidden = !isNew; $('gPass2Box').hidden = !isNew;
-    $('gPassLabel').textContent = isNew ? 'Choose a password (at least 8 characters)' : 'Password';
-    $('gPass').setAttribute('autocomplete', isNew ? 'new-password' : 'current-password');
-    $('gGo').textContent = isNew ? 'Create password' : 'Sign in';
-    $('gMode').textContent = isNew ? 'I already have a password' : 'First time here? Create your password';
+  /* The sign-in screen has three faces: signing in ('in'), creating a password the first time ('new'), and choosing a
+     new password with a code sent by email ('forgot': first the name is asked for, then the code and the password). */
+  function gateMode(mode, step) {
+    mode = mode === true ? 'new' : mode || 'in';
+    S.gate = mode; S.gateNew = mode === 'new'; S.gateStep = mode === 'forgot' ? (step || 'ask') : '';
+    var ask = mode === 'forgot' && S.gateStep === 'ask', set = mode === 'forgot' && S.gateStep === 'set';
+    $('gIntro').textContent = mode === 'new' ? 'Create your own password. You need the invitation code once; after that you sign in with your name and password.'
+      : ask ? 'Type your name. A code is sent to your email address from the team list; with it you choose a new password.'
+      : set ? 'Type the code from the email and choose a new password.' : 'Sign in with your name and your password.';
+    $('gCodeBox').hidden = mode !== 'new'; $('gPass2Box').hidden = !(mode === 'new' || set); $('gResetBox').hidden = !set; $('gPassBox').hidden = ask;
+    $('gPassLabel').textContent = mode === 'in' ? 'Password' : mode === 'new' ? 'Choose a password (at least 8 characters)' : 'New password (at least 8 characters)';
+    $('gPass').setAttribute('autocomplete', mode === 'in' ? 'current-password' : 'new-password');
+    $('gGo').textContent = mode === 'new' ? 'Create password' : ask ? 'Email me a code' : set ? 'Set new password' : 'Sign in';
+    $('gMode').textContent = mode === 'in' ? 'First time here? Create your password' : mode === 'new' ? 'I already have a password' : 'Back to sign in';
+    $('gForgot').textContent = set ? 'Send a new code' : 'Forgot your password?'; $('gForgot').hidden = mode === 'new' || ask;
     $('gPeople').hidden = true; $('gPeople').innerHTML = ''; $('gMsg').textContent = '';
+    if (mode !== 'forgot') $('gReset').value = '';
+  }
+  /* asks the storage to email a code; the answer is the same for every name, so the text cannot promise more */
+  function askResetCode(name) {
+    $('gGo').disabled = true; $('gMsg').textContent = 'Sending…';
+    api('reset_ask', { name: name }).then(function (j) {
+      $('gGo').disabled = false;
+      gateMode('forgot', 'set');
+      $('gPass').value = ''; $('gPass2').value = ''; $('gReset').value = '';
+      $('gMsg').textContent = 'If “' + name + '” is on the team list with an email address, a code is on its way to that address. It is valid for ' + (j.minutes || 15) +
+        ' minutes. Nothing after a few minutes? Check the spam folder, then ask an admin whether your address is in the list.';
+      try { $('gReset').focus(); } catch (e) { /* focus is a nicety */ }
+    }).catch(function (e) { $('gGo').disabled = false; $('gMsg').textContent = e && e.error === 'network' ? 'No connection. Check the signal and try again.' : problemText(e); });
   }
   function signedIn(j, name) {
     S.token = j.token; S.name = (j.me && j.me.name) || name; S.admin = !!(j.me && j.me.admin);
     remember('scan.token', S.token); remember('scan.name', S.name);
-    $('gGo').disabled = false; $('gate').hidden = true; $('gMsg').textContent = ''; $('gPass').value = ''; $('gPass2').value = ''; $('gCode').value = '';
+    $('gGo').disabled = false; $('gate').hidden = true; $('gMsg').textContent = ''; $('gPass').value = ''; $('gPass2').value = ''; $('gCode').value = ''; $('gReset').value = '';
     S.status = 'loading'; render();
     loadAll();
   }
@@ -1460,6 +1505,17 @@ var Recap = (function () {
     function busy(on, text) { $('gGo').disabled = on; if (text !== undefined) $('gMsg').textContent = text; }
     function failed(e) { busy(false, e && e.error === 'network' ? 'No connection. Check the signal and try again.' : problemText(e)); }
     S.token = '';
+    if (S.gate === 'forgot') {
+      if (!name) { $('gMsg').textContent = 'Type your name.'; return; }
+      if (S.gateStep === 'ask') { askResetCode(name); return; }
+      var rc = $('gReset').value.replace(/\D/g, '');
+      if (rc.length !== 6) { $('gMsg').textContent = 'Type the 6 digits from the email.'; return; }
+      if (pass.length < 8) { $('gMsg').textContent = 'Use at least 8 characters for the password.'; return; }
+      if (pass !== $('gPass2').value) { $('gMsg').textContent = 'The two passwords are not the same.'; return; }
+      busy(true, 'Setting your new password…');
+      api('reset_set', { name: name, code: rc, password: pass }).then(function (j) { signedIn(j, name); toast('Your new password is set'); }).catch(failed);
+      return;
+    }
     if (!S.gateNew) {
       if (!name) { $('gMsg').textContent = 'Type your name.'; return; }
       if (!pass) { $('gMsg').textContent = 'Type your password.'; return; }
@@ -2171,10 +2227,10 @@ var Recap = (function () {
                  qty: sh.qty, note: sh.note, via: sh.via || 'find' };
     var body = { quotation: S.qid, line: line, by: S.name };
     if (old) { body.seen = sh.seen || ''; if (force) body.force = true; }
-    function keepHere() {                                  /* no connection: keep it on this device */
+    function keepHere(e) {                                 /* no connection, or the storage is busy: keep it on this device */
       S.seq++; S.saving = false;
       queueLine(line, !old || !!old.pending && !old.at, old ? sh.seen : '');
-      toast(SAVED_HERE); closeSheet(); render();
+      toast(savedHere(e)); closeSheet(); render();
     }
     if (mustQueue() && !sh.outOp) { keepHere(); return; }
     S.seq++;
@@ -2196,7 +2252,8 @@ var Recap = (function () {
       closeSheet(); render();
     }).catch(function (e) {
       if (e && e.error === 'conflict' && S.sheet === sh) { gotConflict(sh, e); return; }
-      if (offlineError(e) && !sh.outOp) { S.offline = true; keepHere(); return; }
+      if (laterError(e) && !sh.outOp) { if (offlineError(e)) S.offline = true; keepHere(e); return; }
+      if (e && e.error === 'signed_out' && !sh.outOp) { keepHere(e); showGate('Please sign in again. What you just saved is kept on this device and uploads after you sign in.'); return; }      /* signed out meanwhile: what was typed is not lost */
       writeFailed(e, 'saved');
     });
   }
@@ -2212,7 +2269,7 @@ var Recap = (function () {
       if (sh.outOp) outDrop(sh.outOp);
       S.seq++; tookLines(j); S.syncedAt = Date.now();
       toast('Line removed'); closeSheet(); render();
-    }).catch(function (e) { if (offlineError(e)) { S.offline = true; keepHere(); return; } writeFailed(e, 'removed'); });
+    }).catch(function (e) { if (laterError(e)) { if (offlineError(e)) S.offline = true; keepHere(); return; } writeFailed(e, 'removed'); });
   }
 
   /* ---------- new items with photos ---------- */
@@ -2339,11 +2396,11 @@ var Recap = (function () {
     setSaving(true, 'Saving…');
     var body = { quotation: S.qid, line: { id: id, type: 'new', name: itemName, ean: sh.ean || '', qty: qty, note: note, via: sh.via || 'new' }, by: S.name };
     if (!isNew) { body.seen = sh.seen || ''; if (force) body.force = true; }
-    function keepHere(lineSaved) {                         /* no connection: the line and its photos wait on this device */
+    function keepHere(lineSaved, e) {                      /* no connection, or the storage is busy: the line and its photos wait on this device */
       S.seq++; S.saving = false;
       if (!lineSaved) queueLine(body.line, isNew, isNew ? '' : sh.seen);
       queuePhotos(id, sh.pending); sh.pending = [];
-      toast(SAVED_HERE); closeSheet(); render();
+      toast(savedHere(e)); closeSheet(); render();
     }
     if (mustQueue() && !sh.outOp) { S.saving = false; keepHere(false); return; }
     var lineDone = false;
@@ -2368,7 +2425,8 @@ var Recap = (function () {
       });
     }).catch(function (e) {
       if (e && e.error === 'conflict' && S.sheet === sh) { gotConflict(sh, e); return; }
-      if (offlineError(e) && !sh.outOp) { S.offline = true; keepHere(lineDone); return; }
+      if (laterError(e) && !sh.outOp) { if (offlineError(e)) S.offline = true; keepHere(lineDone, e); return; }
+      if (e && e.error === 'signed_out' && !sh.outOp) { keepHere(lineDone, e); showGate('Please sign in again. What you just saved is kept on this device and uploads after you sign in.'); return; }
       S.seq++; render();
       if (e && e.error === 'signed_out') { showGate(problemText(e)); return; }
       var ownLine = lineById(id); if (ownLine) sh.seen = ownLine.updatedAt || ownLine.at || '';      /* our own save moved the version on */
@@ -2392,7 +2450,7 @@ var Recap = (function () {
       S.seq++; tookLines(j); sh.photos = (sh.photos || []).filter(function (p) { return p !== photo; });
       var ownLine = lineById(sh.id); if (ownLine) sh.seen = ownLine.updatedAt || ownLine.at || '';      /* our own change moved the version on */
       S.saving = false; openSheet(sh); render();
-    }).catch(function (e) { if (offlineError(e)) { S.offline = true; S.seq++; outAdd({ k: 'photo_del', qid: S.qid, id: sh.id, photo: photo }); gone(); return; } writeFailed(e, 'removed'); });
+    }).catch(function (e) { if (laterError(e)) { if (offlineError(e)) S.offline = true; S.seq++; outAdd({ k: 'photo_del', qid: S.qid, id: sh.id, photo: photo }); gone(); return; } writeFailed(e, 'removed'); });
   }
 
   /* ---------- output: build the recap here, then send or download it ---------- */
@@ -3161,7 +3219,12 @@ var Recap = (function () {
     else if (act === 'output-send') output('send');
     else if (act === 'output-download') output('download');
     else if (act === 'pick-name') { $('gName').value = b.getAttribute('data-name'); $('gMsg').textContent = 'Now choose a password.'; try { $('gPass').focus(); } catch (e) { /* focus is a nicety */ } }
-    else if (act === 'gate-mode') gateMode(!S.gateNew);
+    else if (act === 'gate-mode') gateMode(S.gate === 'in' ? 'new' : 'in');
+    else if (act === 'gate-forgot') {
+      var gn = $('gName').value.trim();
+      if (S.gate === 'forgot' && S.gateStep === 'set' && gn) askResetCode(gn);            /* "Send a new code" */
+      else { gateMode('forgot', 'ask'); try { ($('gName').value ? $('gGo') : $('gName')).focus(); } catch (e) { /* focus is a nicety */ } }
+    }
     else if (act === 'change-password') openSheet({ type: 'password' });
     else if (act === 'leave-app') leaveApp();
     else if (act === 'pictures') { if (!(S.upload && S.upload.running)) S.upload = null; openSheet({ type: 'pictures' }); if (S.picAsk) checkFolder(true); }
