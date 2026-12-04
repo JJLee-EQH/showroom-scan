@@ -2598,11 +2598,12 @@ var Offer = (function () {
   }
   /* how large the pictures in one workbook may be, so that it can still be emailed: few photos are kept large */
   function recapSide(count) { return count <= 12 ? 1600 : count <= 24 ? 1280 : count <= 45 ? 1000 : 800; }
-  /* which files the Output screen makes: remembered on this device; the recap alone until someone chooses otherwise */
+  /* which files the Output screen makes: both ticked until someone changes it, then remembered on this device.
+     (Stored under a new name, so a choice saved while the recap alone was the default starts again from both.) */
   function outKinds() {
-    var k = []; try { k = JSON.parse(recall('scan.outKinds') || '[]'); } catch (e) { k = []; }
+    var k = []; try { k = JSON.parse(recall('scan.outFiles') || '[]'); } catch (e) { k = []; }
     k = (Array.isArray(k) ? k : []).filter(function (x) { return x === 'recap' || x === 'offer'; });
-    return k.length ? k : ['recap'];
+    return k.length ? k : ['recap', 'offer'];
   }
   /* item pictures for the offer: from what this device already has, the rest from the Sheet, 12 at a time */
   function offerPictures(items, label) {
@@ -2667,7 +2668,7 @@ var Offer = (function () {
     var date = $('oDate').value;
     var kinds = Array.prototype.map.call(document.querySelectorAll('input[name="oKind"]:checked'), function (x) { return x.value; });
     if (!kinds.length) { formMsg('Tick the internal recap, the EQH offer, or both.'); return; }
-    remember('scan.outKinds', JSON.stringify(kinds));
+    remember('scan.outFiles', JSON.stringify(kinds)); forget('scan.outKinds');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { formMsg('Choose the date for the files.'); return; }
     var picked = Array.prototype.map.call(document.querySelectorAll('input[name="oQuote"]:checked'), function (x) { return x.value; });
     if (!document.querySelector('input[name="oQuote"]')) picked = [S.qid];                   /* only one quotation: no list is shown */
